@@ -22,7 +22,9 @@ b1:                                  # rule thresholds (models/baselines.py), fi
 ae:                                  # Stage 1 LSTM autoencoder (P2-B2; models/lstm_autoencoder.py)
   hidden: 32                         # run: uv run python scripts/train_lstm_ae_uah.py
   latent: 16                         # bottleneck: below the 14 x 50 inputs of a window
-  epochs: 30                         # upper bound; epoch chosen by NORMAL-window loss on val
+  epochs: 100                        # upper bound; epoch chosen by NORMAL-window loss on val.
+                                     # Was 30 in the first run (2026-12-04): all 18 runs hit
+                                     # that cap, so it, not validation, chose the epoch
   patience: 5
   batch_size: 256
   lr: 1.0e-3
