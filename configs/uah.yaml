@@ -4,11 +4,12 @@
 # entries still marked UNVERIFIED. Findings that changed this file (see docs/PROGRESS.md):
 #   * RAW_GPS has 12 columns, not 9 (the first 9 are as listed; the last three are 0 0 0);
 #   * lane detector states 1 and 2 are detections, 0 / -1 / -9 are not (not only 2);
-#   * the accelerometer yaw column is phone attitude (span about 3 deg per trip), not a heading;
 #   * folder names may carry a digit after the behaviour (NORMAL1, NORMAL2).
+# Corrected 2026-12-04: roll / pitch / yaw are in RADIANS (yaw spans +-pi), not degrees. The
+# 2026-11-18 note "yaw spans about 3 deg, so it is phone attitude" read radians as degrees.
 # The loader checks every column count when it reads a file and stops with a clear error when a
 # real file differs.
-version: 0.2-checked-on-real-data
+version: 0.3-attitude-in-radians
 
 # File kinds are found by name prefix (case-insensitive), the same prefixes as
 # driverisk.data.uah_inspect.FILE_PREFIXES. More than one match in a route folder is an error.
@@ -27,9 +28,9 @@ files:
       ax_kf: 5        # Kalman-filtered X/Y/Z, G (UNVERIFIED order)
       ay_kf: 6
       az_kf: 7
-      roll: 8         # deg
-      pitch: 9        # deg
-      yaw: 10         # deg
+      roll: 8         # rad (see attitude.unit)
+      pitch: 9        # rad
+      yaw: 10         # rad
   gps:
     prefix: RAW_GPS
     required: true
@@ -42,7 +43,8 @@ files:
       alt: 4
       vert_accuracy: 5
       horiz_accuracy: 6
-      course: 7       # deg; assumed clockwise like a compass (UNVERIFIED)
+      course: 7       # deg, clockwise from north. VERIFIED 2026-12-04: within 1 deg (median) of
+                      # the bearing computed from successive lat/lon fixes, on all 40 routes
       difcourse: 8
   lane:
     prefix: PROC_LANE
@@ -85,19 +87,27 @@ acceleration:
   g_to_mps2: 9.80665
   axes:
     long: {src: z, sign: 1}   # VERIFIED: Z longitudinal, + forward (braking events: Z < 0)
-    lat: {src: y, sign: 1}    # Y is lateral (largest at turn events); LEFT/RIGHT SIGN UNVERIFIED
+    lat: {src: y, sign: 1}    # Y is lateral (largest at turn events); LEFT/RIGHT SIGN UNVERIFIED.
+                              # 2026-12-04: against the GPS turn rate, v * rate vs Y gives
+                              # correlation -0.05 (median) and slope -0.03: inconclusive; the
+                              # data may be high-pass filtered, which removes sustained cornering
     vert: {src: x, sign: 1}   # UNVERIFIED: X is not longitudinal (negative at every event type)
   # VERIFIED: no gravity in any channel (median of every axis is within 0.04 G of 0 on all 40
   # trips; the largest |value| is 0.66 G). The loader still checks this and fails loudly.
   gravity_in_vertical: false
   max_abs_g: 4.0      # any |raw value| above this means the file is not in G: loud error
 
-# Attitude angles from the file, deg. VERIFIED: the "yaw" column varies by only about 3 deg over a
-# whole route (median span 3.3, max 6.3), so it is the phone's attitude, not a heading, and a
-# yaw rate computed from it would be noise. yaw_source `none` leaves m_yaw_rate NaN (declared in
-# meta); the turn rate is heading_rate from the GPS course. `file` differentiates the column
-# (for a dataset whose yaw is a heading; yaw_sign then must make it left-positive).
+# Attitude angles from the file. `unit` rad | deg; the loader converts to deg and stops with an
+# error if a "rad" value exceeds 2 pi. VERIFIED 2026-12-04 on all 40 routes: radians (yaw spans
+# -pi..pi on 17 routes; roll is -1.56 +- 0.01 rad, about -89 deg, on every route).
+# The yaw column turns the same way as the car (positive correlation of its rate with the GPS turn
+# rate on 39 of 40 routes, median 0.75 while turning; it leads the GPS course by about 1 s), but
+# its rate is only about HALF the GPS turn rate (regression slope median 0.53, range 0.2-0.85 per
+# route). A yaw_rate from it would carry a wrong, route-dependent scale in a deg/s column, so
+# yaw_source stays `none`: m_yaw_rate is NaN (declared) and the turn rate is heading_rate from the
+# GPS course. `file` differentiates the column (yaw_sign must then make it left-positive).
 attitude:
+  unit: rad
   roll_sign: 1
   pitch_sign: 1
   yaw_sign: 1
