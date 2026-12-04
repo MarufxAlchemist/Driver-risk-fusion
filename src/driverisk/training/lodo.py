@@ -79,7 +79,7 @@ def fold_windows(
     return out[0], out[1], out[2]
 
 
-def _tensors(win: Windows) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def window_tensors(win: Windows) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     nan = np.isnan(win.x_m)
     x = np.where(nan, 0.0, (win.x_m - win.norm.mean_m) / win.norm.std_m).astype(np.float32)
     return torch.from_numpy(x), torch.from_numpy(nan), torch.from_numpy(win.mask_m)
@@ -169,7 +169,7 @@ def train_sensor_lstm(
     """
     set_seed(seed)
     model = SensorLSTM(len(classes), cfg["hidden"], cfg["layers"], cfg["dropout"])
-    x, nan, mask = _tensors(train)
+    x, nan, mask = window_tensors(train)
     y = _to_index(train.y, classes)
     keep = y >= 0
     if not keep.any():
@@ -182,7 +182,7 @@ def train_sensor_lstm(
         data, batch_size=cfg["batch_size"], shuffle=True, generator=make_generator(seed)
     )
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
-    vx, vnan, vmask = _tensors(val)
+    vx, vnan, vmask = window_tensors(val)
 
     hist: dict[str, Any] = {"train_loss": [], "val_macro_f1": [], "class_weights": weights}
     best_f1, best_state, best_epoch, waited = -1.0, None, -1, 0
@@ -226,7 +226,7 @@ def run_lstm_fold(
     seed: int,
 ) -> dict[str, Any]:
     model, hist = train_sensor_lstm(train, val, classes, cfg, seed)
-    x, nan, mask = _tensors(test)
+    x, nan, mask = window_tensors(test)
     probs = _predict(model, x, nan, mask, 1024)
     pred = np.asarray(classes)[probs.argmax(1)] if len(probs) else np.zeros(0, np.int64)
     out = evaluate(test.y, pred, test.trip_id, classes, probs)
