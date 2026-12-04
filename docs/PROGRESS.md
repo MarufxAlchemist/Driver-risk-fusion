@@ -4,6 +4,18 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P1 work log (2026-12-04): data report, human checks, a UAH units finding
+
+**Data report (P1 gate deliverable).** `scripts/data_report.py` (library `data/report.py`) writes `experiments/data_report.md`: datasets, windows per class per dataset/split and per driver, hours per class, certain events, and the classes each dataset cannot teach. Counts use the `WindowDataset` window rule, and a test checks that they equal what the dataset yields on the stub data. Branch `feat/c-data-report`; tests **433 passed** (425 + 8 new), lint clean. On the real data (UAH 40 trips + 3 DMD sessions, `splits_both.json`) the window totals are 21,080 / 5,332 / 4,855 for UAH train / val / test, the same as the 2026-11-18 run. The report holds counts only (no data, no paths), so it is committed.
+
+**Human checks (Maruf, 2026-12-04).**
+- `make webcam`: 884 frames at 29.8 fps, face usable 97%, blinks 12, the 2 s closure seen (EAR 0.07). Maruf says "it is working", but **the yaw / pitch signs are still not confirmed**: the printout does not say which way the head turned, and pitch only moved between -13 and +4 deg.
+- `make serve` + dashboard: the server log shows the page, trip creation (201), the WebSocket stream and the summary request. Maruf reports it working; what the gauge and alert feed looked like was not described.
+
+**Finding: the UAH attitude columns are in radians, not degrees, and "yaw" is a heading.** The yaw column spans -3.12 to +3.13 (±π), and the "3 deg span" noted on 2026-11-18 was that span read as degrees. On D1 AGGRESSIVE-MOTORWAY, `-yaw` follows the GPS course with correlation **0.986** (offset std 18 deg after unwrapping), so yaw is a counter-clockwise heading in radians. Roll (-1.9 to -1.2) and pitch (-0.2 to +0.3) are radians too. Effects today: `m_roll` and `m_pitch` hold radians in columns the contract says are degrees, and `m_yaw_rate` is NaN although a 10 Hz turn rate is available. The fix (convert to degrees, `yaw_source: file`) contradicts `docs/03` section 3.1 row "Raw accelerometer rate" and the section 4.4 yaw-rate row, so it waits for Maruf's approval (CONTRIBUTING 0, rule 4). Nothing changed yet. The UAH readme does not describe RAW_ACCELEROMETERS, so the unit comes from the values alone.
+
+---
+
 ## Decisions taken after the Phase 0 gate review (2026-11-13)
 
 | # | Decision | What changed |
