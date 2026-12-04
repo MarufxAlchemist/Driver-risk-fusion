@@ -3,9 +3,9 @@
 The datasets are not in git (licences), so CI skips these; they run on a machine that has
 `data/raw/uah_driveset` and `data/raw/dmd`. Every expected number below was measured on the real
 files on 2026-11-18 (docs/PROGRESS.md) and guards the quirks the loaders had to learn:
-NORMAL1/NORMAL2 folder names, 12-column GPS, lane states 1 and 2, a yaw column that is phone
-attitude, repeated start-up timestamps, one exact duplicated block, unsorted and empty event files,
-editor backup files.
+NORMAL1/NORMAL2 folder names, 12-column GPS, lane states 1 and 2, attitude in radians (checked
+2026-12-04), repeated start-up timestamps, one exact duplicated block, unsorted and empty event
+files, editor backup files.
 """
 
 from __future__ import annotations
@@ -61,7 +61,9 @@ def test_the_quirky_real_routes_convert_and_validate(fragment: str, check: str) 
     from driverisk.data.validate import validate_trip_frame
 
     assert validate_trip_frame(trip.frame, trip.meta) == [], check
-    assert trip.frame["m_yaw_rate"].isna().all()  # yaw column is phone attitude, never used
+    assert trip.frame["m_yaw_rate"].isna().all()  # yaw column is mis-scaled, never used
+    # roll is about -1.56 rad in every real file, so in degrees it must be near -89
+    assert trip.frame["m_roll"].median() == pytest.approx(-89.0, abs=3.0)
     assert np.isfinite(trip.frame["m_speed"]).mean() > 0.95
     assert trip.frame["m_acc_long"].abs().max() > 0.1  # not all zero: converted, not dropped
 

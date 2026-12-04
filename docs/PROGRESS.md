@@ -12,7 +12,20 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 - `make webcam`: 884 frames at 29.8 fps, face usable 97%, blinks 12, the 2 s closure seen (EAR 0.07). Maruf says "it is working", but **the yaw / pitch signs are still not confirmed**: the printout does not say which way the head turned, and pitch only moved between -13 and +4 deg.
 - `make serve` + dashboard: the server log shows the page, trip creation (201), the WebSocket stream and the summary request. Maruf reports it working; what the gauge and alert feed looked like was not described.
 
-**Finding: the UAH attitude columns are in radians, not degrees, and "yaw" is a heading.** The yaw column spans -3.12 to +3.13 (±π), and the "3 deg span" noted on 2026-11-18 was that span read as degrees. On D1 AGGRESSIVE-MOTORWAY, `-yaw` follows the GPS course with correlation **0.986** (offset std 18 deg after unwrapping), so yaw is a counter-clockwise heading in radians. Roll (-1.9 to -1.2) and pitch (-0.2 to +0.3) are radians too. Effects today: `m_roll` and `m_pitch` hold radians in columns the contract says are degrees, and `m_yaw_rate` is NaN although a 10 Hz turn rate is available. The fix (convert to degrees, `yaw_source: file`) contradicts `docs/03` section 3.1 row "Raw accelerometer rate" and the section 4.4 yaw-rate row, so it waits for Maruf's approval (CONTRIBUTING 0, rule 4). Nothing changed yet. The UAH readme does not describe RAW_ACCELEROMETERS, so the unit comes from the values alone.
+**Finding: the UAH attitude columns are in radians, not degrees, and "yaw" is a heading.** The yaw column spans -3.12 to +3.13 (±π), and the "3 deg span" noted on 2026-11-18 was that span read as degrees. On D1 AGGRESSIVE-MOTORWAY, `-yaw` follows the GPS course with correlation **0.986** (offset std 18 deg after unwrapping), so yaw is a counter-clockwise heading in radians. Roll (-1.9 to -1.2) and pitch (-0.2 to +0.3) are radians too. Effects today: `m_roll` and `m_pitch` hold radians in columns the contract says are degrees, and `m_yaw_rate` is NaN although a 10 Hz turn rate is available. The fix (convert to degrees, `yaw_source: file`) contradicts `docs/03` section 3.1 row "Raw accelerometer rate" and the section 4.4 yaw-rate row, so it waits for Maruf's approval (CONTRIBUTING 0, rule 4). The UAH readme does not describe RAW_ACCELEROMETERS, so the unit comes from the values alone.
+
+**Approved by Maruf the same day; fixed on `fix/b-uah-attitude-radians`, with one change of plan.** Checks over all 40 routes (one-off scripts, not in the repo):
+
+| Check | Result | Consequence |
+|---|---|---|
+| Attitude unit | yaw spans ±π on 17 routes; roll -1.56 ± 0.01 rad on every route | **radians**: `attitude.unit: rad`, loader converts to deg and stops if a value exceeds 2π |
+| GPS course direction | within 1 deg (median) of the bearing from successive lat/lon fixes, all 40 routes | **clockwise compass: verified** (was UNVERIFIED) |
+| Yaw as a heading | its rate correlates with the GPS turn rate on 39 of 40 routes (median 0.75 while turning; leads by about 1 s), but the slope is only **0.53** (0.2-0.85 per route) | **plan changed:** `yaw_rate` stays NaN. A derivative would put a wrong, route-dependent scale into a deg/s column. `heading_rate` (GPS) remains the turn rate |
+| Lateral axis sign (Y) | against the GPS turn rate: correlation -0.05, slope -0.03 (a lateral axis in m/s² would give about ±1) | **inconclusive, still UNVERIFIED.** The accelerations may be high-pass filtered (sustained cornering removed). Nothing flipped |
+
+After re-processing (`process_uah.py --overwrite`): validator OK on 40 trips; only `m_roll` and `m_pitch` changed (now -89 ± 2 deg and -26..+20 deg); manifests byte-identical, so the split records still match by hash. Contract `docs/03`: section 3.1 accelerometer row and section 4.4 yaw-rate row corrected as approved, plus the 4.4 GPS row now says the course is verified clockwise. Tests: **435 passed** (433 + 2 new: degrees pass-through with a bad unit refused, and a value beyond 2π stops the loader); the roll/pitch test now writes radians and expects degrees, and a real-data check asserts roll reads about -89 deg. Lint clean.
+
+**Still unverified on UAH:** left/right sign of Y, that X is vertical, what event levels 1-3 mean, the video content.
 
 ---
 
