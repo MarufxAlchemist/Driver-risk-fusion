@@ -4,6 +4,26 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-04, later): Stage 1 LSTM autoencoder on UAH (P2-B2)
+
+Branch `feat/b-lstm-ae`. `models/lstm_autoencoder.py` (LSTM encoder -> 16-d latent -> LSTM decoder over the 14 motion features, 16k params); `training/autoencoder.py`; `scripts/train_lstm_ae_uah.py`; `metrics.roc_auc` (tested against a brute-force pair count, ties included). Same 6 leave-one-driver-out folds and 3 seeds as B1/B2. **Trained on the training drivers' normal windows only; epoch chosen by the validation driver's normal-window loss, so no abnormal label is used anywhere before the test.** Score = window reconstruction MSE over available, non-NaN entries.
+
+| Score (test drivers, mean over folds) | normal vs aggressive | normal vs drowsy | normal vs either |
+|---|---|---|---|
+| AE error, epoch cap 100 (final) | 0.724 ± 0.002 | 0.563 ± 0.001 | 0.634 ± 0.001 |
+| AE error, epoch cap 30 (first run) | 0.729 ± 0.001 | 0.575 ± 0.001 | 0.643 ± 0.000 |
+| reference: largest |acc| in the window (no training) | 0.724 | 0.581 | 0.644 |
+| reference: mean speed variance (no training) | 0.718 | 0.523 | 0.610 |
+
+- **The `07` "done when" is met** (error separates normal from aggressive, AUROC 0.72 on held-out drivers), **but the AE adds nothing over the untrained largest-|acc| score.** On raw UAH motion windows its error mostly tracks how much the signal moves. Reported as a negative result, as protocol rule 8 asks.
+- Drowsy is barely separated (0.56), and for driver d01 the error is *lower* on drowsy than on normal trips (AUROC 0.33): that driver's drowsy trips are smoother. A global "abnormal = high error" rule cannot work for that driver. This is the case personalization (P4: per-driver error baseline, `02` 4.6) is meant for.
+- First run: every training stopped at the epoch cap of 30 (validation loss still falling), so the cap, not validation, chose the epoch. Raised to 100 (commit `f7163f0`, logged in the config). Validation then chose epochs 40-99; fold 0 still ran to 95-99. Longer training lowered every class's error (normal 0.40 -> 0.36) without improving separation. Both runs are kept: `experiments/baselines/ae_uah_cap30.md`, `ae_uah.md`. The final run took 42 min on CPU.
+- Not done: the AE on fused embeddings `z` (`02` 4.4 "run both") needs the fusion model (P3); ablation A6 (AE score as a fusion input) is P3 too. Worth trying before then: per-driver standardized error on each driver's first normal trips (the P4 shrinkage), which directly tests whether d01's inversion is fixable.
+
+Tests **455 passed** (446 + 9), lint clean.
+
+---
+
 ## P2 work log (2026-12-04): first baselines on real data, B1 and B2 on UAH
 
 Started on Maruf's "go forward while the datasets download". Branch `feat/b-baselines-uah` (P2-B1). Protocol `docs/04`: leave-one-driver-out with nested validation (6 folds from `uah_splits.json`, test driver i, validation driver i+1), normalization from the training drivers only, B2's epoch chosen on the validation driver, the test driver touched once per fold, 3 seeds. Classes normal / aggressive / drowsy; UAH labels are per trip, so every 5 s window carries its trip's behaviour.
