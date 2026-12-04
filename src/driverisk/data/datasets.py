@@ -111,6 +111,11 @@ class WindowDataset(Dataset):
 
     Constructing the dataset checks that no driver appears in more than one split of the
     combined manifests, so leaky splits fail loudly.
+
+    `drivers` (global keys `<dataset>:<driver_id>`) selects trips by driver instead of by the
+    manifest's `split` column, for leave-one-driver-out folds; `split` then names the role of
+    the selection (only a "train" selection may fit normalization statistics). Every key must
+    exist in the manifests.
     """
 
     def __init__(
@@ -122,12 +127,26 @@ class WindowDataset(Dataset):
         stride_steps: int = S.STRIDE_STEPS,
         horizons: Sequence[int] = S.HORIZONS_S,
         transform: Callable[[dict], dict] | None = None,
+        drivers: Sequence[str] | None = None,
     ) -> None:
         if split is not None and split not in S.SPLITS:
             raise ValueError(f"split must be one of {S.SPLITS} or None, got {split!r}")
         manifest = load_manifests(dataset_dirs)
         check_driver_disjoint(manifest)
-        rows = manifest if split is None else manifest[manifest["split"] == split]
+        if drivers is not None:
+            keys = pd.Series(
+                [
+                    S.driver_key(str(d), str(i))
+                    for d, i in zip(manifest["dataset"], manifest["driver_id"], strict=True)
+                ],
+                index=manifest.index,
+            )
+            unknown = sorted(set(drivers) - set(keys))
+            if unknown:
+                raise ValueError(f"drivers not in the manifests: {unknown}")
+            rows = manifest[keys.isin(set(drivers))]
+        else:
+            rows = manifest if split is None else manifest[manifest["split"] == split]
         self.split = split
         self.window_steps, self.stride_steps = window_steps, stride_steps
         self.horizons = tuple(horizons)

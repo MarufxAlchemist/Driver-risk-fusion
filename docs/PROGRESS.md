@@ -4,6 +4,32 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-04): first baselines on real data, B1 and B2 on UAH
+
+Started on Maruf's "go forward while the datasets download". Branch `feat/b-baselines-uah` (P2-B1). Protocol `docs/04`: leave-one-driver-out with nested validation (6 folds from `uah_splits.json`, test driver i, validation driver i+1), normalization from the training drivers only, B2's epoch chosen on the validation driver, the test driver touched once per fold, 3 seeds. Classes normal / aggressive / drowsy; UAH labels are per trip, so every 5 s window carries its trip's behaviour.
+
+| Model | Window macro-F1 | Balanced acc | Trip acc (majority vote) | Driver spread (std of fold F1) |
+|---|---|---|---|---|
+| B1 rules (2 thresholds) | 0.466 ± 0.000 | 0.490 | 0.581 | 0.070 |
+| B2 sensor-only LSTM (24.7k params) | **0.660 ± 0.003** | 0.668 | **0.894 ± 0.036** | 0.030 |
+
+(± = std over the 3 seeds of the fold-mean; chance macro-F1 is about 0.33.) Full tables, per-class scores, confusion matrices and B1 thresholds: `experiments/baselines/b1_uah.md`, `b2_uah.md`; one row per seed in `experiments/results.csv`.
+
+What the numbers say, and do not say:
+- B2 beats the rules by about 0.19 macro-F1 on every fold. B1 is weakest on aggressive (F1 0.36): a single largest-acceleration threshold of about 1 m/s² separates styles poorly. It fails on driver d06 (trip accuracy 0.20).
+- **B2 picks very early epochs**: epoch 0 or 1 in 8 of the 18 trainings (folds 4 and 5 mostly epoch 0). Validation macro-F1 peaks almost at once, then drifts down while training loss falls: the model fits the training drivers' style fast and that does not transfer. Regularization and augmentation are the obvious next things, tuned on validation only.
+- Trip accuracy (0.89) is the closer analogue of the UAH paper's trip-level task, but the paper's own numbers are **not compared here**; they need checking in R11 first.
+- These are motion-only, UAH-only numbers. They say nothing about fusion or about DMD.
+- The settings were fixed before any result and not tuned (`configs/baselines_uah.yaml` STATUS line).
+
+Logging note: B1 ran from clean commit `adb18ae`. The B2 rows carry `adb18ae+dirty` only because B1 had just written two untracked output files (`experiments/results.csv`, `experiments/baselines/`), which the logger counts as dirty. `git status` showed nothing else, so the B2 code is `adb18ae`. B2 took 12.7 min on the laptop CPU.
+
+Also on this branch: `WindowDataset(drivers=...)` for leave-one-driver-out; a `.gitignore` fix (`models/` also matched the `src/driverisk/models` package, so new model files there were silently ignored; now `/models/`, root only); the expected "Mean of empty slice" warning for all-NaN features silenced in `normalize.py`. Tests **446 passed** (435 + 11), lint clean.
+
+Not done for the P2 gate yet: B3 camera-only on DMD (needs the Distraction data), B4/B5 clip models, B6/B7 concat fusion (need paired own data or the labelled-synthetic F3 pairing), the LSTM-AE (P2-B2), FA/h and lead-time metrics for these baselines.
+
+---
+
 ## P1 work log (2026-12-04): data report, human checks, a UAH units finding
 
 **Data report (P1 gate deliverable).** `scripts/data_report.py` (library `data/report.py`) writes `experiments/data_report.md`: datasets, windows per class per dataset/split and per driver, hours per class, certain events, and the classes each dataset cannot teach. Counts use the `WindowDataset` window rule, and a test checks that they equal what the dataset yields on the stub data. Branch `feat/c-data-report`; tests **433 passed** (425 + 8 new), lint clean. On the real data (UAH 40 trips + 3 DMD sessions, `splits_both.json`) the window totals are 21,080 / 5,332 / 4,855 for UAH train / val / test, the same as the 2026-11-18 run. The report holds counts only (no data, no paths), so it is committed.

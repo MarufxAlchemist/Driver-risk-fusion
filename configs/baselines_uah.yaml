@@ -1,0 +1,30 @@
+# Motion-only baselines on UAH-DriveSet (P2-B1; docs/04 sections 2 and 4, rows B1 and B2).
+# Run: uv run python scripts/train_baselines_uah.py --model b1|b2
+#
+# Evaluation: leave-one-driver-out folds with nested validation from the split record
+# (`lodo.uah` in data/processed/uah_splits.json, made by scripts/make_splits.py; fix F16).
+# Window rule: contract defaults (50 steps = 5 s, stride 10 = 1 s). UAH labels are trip-level, so
+# every window of a trip carries the trip's behaviour; trip accuracy (majority vote) is reported
+# beside window macro-F1.
+#
+# STATUS: first settings, chosen before seeing any result; not tuned. Changes after the first
+# results must be logged in docs/PROGRESS.md with the reason.
+seed_list: [0, 1, 2]                 # docs/04 rule 4: three seeds
+classes: [normal, aggressive, drowsy]  # UAH has no `distracted` (contract 5.1)
+data:
+  dirs: [uah]                        # processed dataset folders under data/processed/
+  splits: uah_splits.json            # split record under data/processed/
+  lodo_dataset: uah
+
+b1:                                  # rule thresholds (models/baselines.py), fitted on train drivers
+  n_grid: 25                         # quantiles 2%..98% per feature -> 25 x 25 threshold pairs
+
+b2:                                  # sensor-only LSTM (models/baselines.py SensorLSTM)
+  hidden: 64
+  layers: 1
+  dropout: 0.1
+  epochs: 20                         # upper bound; the epoch is chosen on the validation driver
+  patience: 4                        # stop after this many epochs without a better val macro-F1
+  batch_size: 128
+  lr: 1.0e-3                         # docs/04 section 6 default for feature models
+  weight_decay: 1.0e-2
