@@ -24,9 +24,10 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from driverisk.data import schema as S
+from driverisk.data.augment import AugmentConfig, Augmenter
 from driverisk.data.datasets import WindowDataset, window_label
 from driverisk.data.normalize import NormStats
 from driverisk.evaluation import metrics as MX
@@ -146,6 +147,46 @@ def run_rules_fold(
 # --- B2 -----------------------------------------------------------------------------------------
 
 
+class _AugmentedWindows(Dataset):
+    """Training windows passed through `data.augment.Augmenter` one at a time (motion only).
+
+    The augmenter expects a full sample, so empty vision tensors ride along and are dropped.
+    """
+
+    def __init__(self, x, nan, mask, y, norm: NormStats, cfg: AugmentConfig, seed: int) -> None:
+        self.x, self.nan, self.mask, self.y = x, nan, mask, y
+        self.aug = Augmenter(norm, cfg, seed)
+        t = x.shape[1]
+        self._v = torch.zeros(t, S.DV)
+        self._nan_v = torch.ones(t, S.DV, dtype=torch.bool)
+        self._mask_v = torch.zeros(t, dtype=torch.bool)
+
+    def __len__(self) -> int:
+        return len(self.y)
+
+    def __getitem__(self, i: int):
+        out = self.aug(
+            {
+                "x_m": self.x[i], "nan_m": self.nan[i], "mask_m": self.mask[i],
+                "x_v": self._v, "nan_v": self._nan_v, "mask_v": self._mask_v,
+            }
+        )  # fmt: skip
+        return out["x_m"], out["nan_m"], out["mask_m"], self.y[i]
+
+
+def augment_config(spec: dict[str, Any] | None) -> AugmentConfig | None:
+    """`cfg["augment"]` -> motion-only `AugmentConfig` (vision operations off), or None."""
+    if not spec:
+        return None
+    return AugmentConfig(
+        motion_jitter_sigma=float(spec.get("jitter_sigma", 0.05)),
+        motion_scale_range=tuple(spec.get("scale_range", (0.9, 1.1))),
+        motion_rotation_deg=float(spec.get("rotation_deg", 5.0)),
+        vision_jitter_sigma=0.0,
+        face_drop_prob=0.0,
+    )
+
+
 def _predict(model: SensorLSTM, x, nan, mask, batch_size: int) -> np.ndarray:
     model.eval()
     probs = []
@@ -165,7 +206,8 @@ def train_sensor_lstm(
 ) -> tuple[SensorLSTM, dict[str, Any]]:
     """Train B2 with class-weighted cross-entropy; keep the epoch with the best val macro-F1.
 
-    `cfg`: hidden, layers, dropout, epochs, patience, batch_size, lr, weight_decay.
+    `cfg`: hidden, layers, dropout, epochs, patience, batch_size, lr, weight_decay; optional
+    `augment` (dict for `augment_config`, training windows only) and `label_smoothing`.
     """
     set_seed(seed)
     model = SensorLSTM(len(classes), cfg["hidden"], cfg["layers"], cfg["dropout"])
@@ -176,8 +218,17 @@ def train_sensor_lstm(
         raise ValueError("no labelled training windows")
     counts = np.bincount(y[keep], minlength=len(classes)).astype(np.float64)
     weights = counts.sum() / (len(classes) * np.maximum(counts, 1.0))
-    loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32))
-    data = TensorDataset(x[keep], nan[keep], mask[keep], torch.from_numpy(y[keep]))
+    loss_fn = nn.CrossEntropyLoss(
+        weight=torch.tensor(weights, dtype=torch.float32),
+        label_smoothing=float(cfg.get("label_smoothing", 0.0)),
+    )
+    aug = augment_config(cfg.get("augment"))
+    tensors = (x[keep], nan[keep], mask[keep], torch.from_numpy(y[keep]))
+    data = (
+        TensorDataset(*tensors)
+        if aug is None
+        else _AugmentedWindows(*tensors, train.norm, aug, seed)
+    )
     loader = DataLoader(
         data, batch_size=cfg["batch_size"], shuffle=True, generator=make_generator(seed)
     )
@@ -226,6 +277,12 @@ def run_lstm_fold(
     seed: int,
 ) -> dict[str, Any]:
     model, hist = train_sensor_lstm(train, val, classes, cfg, seed)
+    return _test_result(model, hist, test, classes)
+
+
+def _test_result(
+    model: SensorLSTM, hist: dict[str, Any], test: Windows, classes: Sequence[int]
+) -> dict[str, Any]:
     x, nan, mask = window_tensors(test)
     probs = _predict(model, x, nan, mask, 1024)
     pred = np.asarray(classes)[probs.argmax(1)] if len(probs) else np.zeros(0, np.int64)
@@ -237,3 +294,37 @@ def run_lstm_fold(
         n_params=sum(p.numel() for p in model.parameters()),
     )
     return out
+
+
+def tune_and_test_fold(
+    train: Windows,
+    val: Windows,
+    test: Windows,
+    classes: Sequence[int],
+    candidates: dict[str, dict[str, Any]],
+    seeds: Sequence[int],
+) -> dict[str, Any]:
+    """Nested selection inside one fold: choose a B2 setting on the validation driver only.
+
+    Every candidate is trained with every seed; its score is the mean over seeds of the best
+    validation macro-F1. The highest score wins (ties: the earlier candidate). Only the chosen
+    candidate's models are evaluated on the test driver, so no test number of a rejected
+    candidate exists.
+    """
+    if not candidates:
+        raise ValueError("no candidates to choose from")
+    trained: dict[tuple[str, int], tuple[SensorLSTM, dict[str, Any]]] = {}
+    val_scores: dict[str, float] = {}
+    for name, cfg in candidates.items():
+        for s in seeds:
+            trained[(name, s)] = train_sensor_lstm(train, val, classes, cfg, s)
+        val_scores[name] = float(
+            np.mean([trained[(name, s)][1]["best_val_macro_f1"] for s in seeds])
+        )
+        log.info("candidate %s: mean val macro-F1 %.3f", name, val_scores[name])
+    chosen = max(val_scores, key=lambda n: val_scores[n])  # max keeps the first of ties
+    per_seed = {}
+    for s in seeds:
+        model, hist = trained[(chosen, s)]
+        per_seed[s] = _test_result(model, hist, test, classes)
+    return {"chosen": chosen, "val_scores": val_scores, "per_seed": per_seed}
