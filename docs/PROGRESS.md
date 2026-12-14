@@ -4,6 +4,37 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P1/P2 work log (2026-12-15): DMD distraction data, B3 camera-only on DMD (P2-A1)
+
+Branches `feat/a-dmd-distraction`, `feat/a-b3-camera`.
+
+**Data.** The DMD distraction files of the same three people (gA/1, gA/5, gB/6; sessions s1, s2, s3) were extracted and processed: 9 new trips, 12 DMD trips in total, 0 validator errors, face found in 95.9-100% of frames. DMD now has `normal` (from `safe_drive`) and `distracted`. Still only 3 drivers. The trip numbers of the drowsiness sessions moved from `_01` to `_02` (session order within a day). `experiments/data_report.md` regenerated; the UAH rows did not change.
+
+**Checks on the real files.**
+- Label names: all labels are in the map. Six were missing and were added as ignored (`hands_using_wheel/*`, `hand_on_gear`, `talking`). `standstill_or_waiting` was never seen. The class mapping itself is **still a proposal for the guide**.
+- Timing: annotation frames run over the face video (same frame count, within 1). Head movement against `not_looking_road` agrees best at 0.1 s in the sessions with enough off-road gaze, so no frame shift is applied.
+- **Head-pose signs confirmed** (open since P1): relative to safe driving, yaw is -16 deg when texting left, +16 deg texting right and +42 deg towards the passenger; pitch falls in both texting cases. So yaw + = driver's right and pitch + = up, as contract 4.1 says. Now a real-data test.
+
+**B3.** The B2 network on the 16 vision features, leave-one-driver-out over 3 drivers (**each fold trains on one driver**), 4 settings fixed beforehand, the validation driver picks setting and epoch, 3 seeds.
+
+| Model (mean over folds, ± std over seeds) | val macro-F1 | test macro-F1 | balanced acc |
+|---|---|---|---|
+| always `distracted` (reference) | | 0.245 | 0.333 |
+| B3, raw features | 0.489 | 0.319 ± 0.025 | 0.484 ± 0.014 |
+| B3, relative features | 0.471 | 0.417 ± 0.049 | 0.536 ± 0.035 |
+
+- **B3 is weak and not a usable camera model.** In fold 0 its validation score is 0.03-0.12, below the one-class reference: features carry a per-person, per-camera offset (median head pitch while looking at the road: +9 to +18 deg for d01 and d05, about -1 to -3 deg for d06), and one training driver teaches the model that offset.
+- The second run subtracts each trip's running median so far (`data/relative.py`; causal, no labels). It was added **after** the first run's results were seen. Test macro-F1 rises by 0.10, but nearly all of it is driver d06 (0.41 -> 0.68); d05 falls (0.33 -> 0.29), and **validation does not prefer it** (0.471 vs 0.489). So this is not claimed as an improvement; it is a hypothesis to test again with more drivers.
+- Phone calls (about a quarter of the labelled windows) hardly move the head or eyes. Face features alone may not be enough for them.
+- `drowsy` has only 67 labelled windows, all from session s5, which has no `normal` label, so a session effect cannot be excluded.
+- No further tuning was done: with one training driver per fold it would fit noise. **More DMD subjects are what this needs**; they also allow the 70/15/15 split of `04` section 2.
+
+**Needs Maruf's decision** (not changed): `docs/03` section 3.2 still says the distraction set is not downloaded and lists no distraction labels; `docs/04` section 2 gives DMD a 70/15/15 split, while `configs/splits.yaml` now adds leave-one-driver-out folds for DMD until there are more subjects.
+
+Tests **465 passed**, 3 skipped (they need the downloaded MediaPipe model file, which this work tree does not have), lint clean.
+
+---
+
 ## P2 work log (2026-12-04, later): Stage 1 LSTM autoencoder on UAH (P2-B2)
 
 Branch `feat/b-lstm-ae`. `models/lstm_autoencoder.py` (LSTM encoder -> 16-d latent -> LSTM decoder over the 14 motion features, 16k params); `training/autoencoder.py`; `scripts/train_lstm_ae_uah.py`; `metrics.roc_auc` (tested against a brute-force pair count, ties included). Same 6 leave-one-driver-out folds and 3 seeds as B1/B2. **Trained on the training drivers' normal windows only; epoch chosen by the validation driver's normal-window loss, so no abnormal label is used anywhere before the test.** Score = window reconstruction MSE over available, non-NaN entries.
