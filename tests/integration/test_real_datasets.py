@@ -121,6 +121,21 @@ def test_dmd_drowsiness_annotations_parse_with_no_unknown_label(session: str) ->
     assert set(labelled.tolist()) <= {S.CLASS_TO_ID["drowsy"]}  # these files carry no normal label
 
 
+DISTRACTION_SESSIONS = sorted(DMD_ROOT.rglob("*_rgb_ann_distraction.json"))
+
+
+@needs_dmd
+@pytest.mark.skipif(not DISTRACTION_SESSIONS, reason="no DMD distraction files")
+def test_dmd_distraction_annotations_parse_and_give_both_classes() -> None:
+    label_map = D.load_label_map()
+    found: set[int] = set()
+    for path in DISTRACTION_SESSIONS:
+        res = D.dmd_labels(D.load_openlabel(path), label_map, fps=29.76)
+        assert res.report.unknown_labels == {} and res.report.problems == [], path.name[:7]
+        found |= set(res.y_cls.tolist())
+    assert found == {S.UNLABELED, S.CLASS_TO_ID["normal"], S.CLASS_TO_ID["distracted"]}
+
+
 DMD_CACHE = data_dir() / "interim" / "dmd"
 needs_dmd_cache = pytest.mark.skipif(
     not (DMD_ROOT.is_dir() and DMD_CACHE.is_dir() and any(DMD_CACHE.glob("*.npz"))),

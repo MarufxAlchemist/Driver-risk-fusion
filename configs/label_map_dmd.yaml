@@ -1,15 +1,14 @@
 # DMD label map: DMD annotation labels -> contract classes (docs/03 section 5.1) and event types
 # (section 5.2). Read by src/driverisk/data/dmd.py.
 #
-# STATUS: PROPOSAL, TO REVIEW WITH THE GUIDE. The 8 drowsiness labels (eyes_state/*,
-# blinks/blinking, yawning/*) were CHECKED on 2026-11-18 against three real DMD drowsiness files
-# (gA/1, gA/5, gB/6, session s5): they exist with exactly these names and the parser read all
-# three with no unknown label. The driver_actions/* and gaze_on_road/* names (distraction and gaze
-# subsets) are still UNVERIFIED: written from memory, not yet downloaded. Labels that exist in DMD but are missing here are reported as
-# "unknown" by the parser, never guessed. After the download:
-#   1. dump the real label vocabulary and interval counts (11_implementation_analysis 3.2),
-#   2. fix the names and add the missing ones here, after agreeing the mapping with the guide,
-#   3. set `status: verified` only on labels that were checked against the files.
+# STATUS: PROPOSAL, TO REVIEW WITH THE GUIDE. `status: verified` says only that a label NAME was
+# seen in the real files, not that its class mapping is agreed.
+#   - drowsiness labels: checked 2026-11-18 on gA/1, gA/5, gB/6, session s5.
+#   - distraction, gaze, hands-on-wheel and talking labels: checked 2026-12-15 on the same three
+#     people, sessions s1, s2, s3 (9 files). `driver_actions/standstill_or_waiting` was not in
+#     them and stays UNVERIFIED.
+# Labels that exist in DMD but are missing here are reported as "unknown" by the parser, never
+# guessed. New subjects: check the report for unknown labels before using them.
 #
 # Fields per label:
 #   class  - contract class this label is evidence for (normal, drowsy, distracted) or null.
@@ -22,43 +21,43 @@
 # Resolution rules (fixed in code, see dmd.py): per frame a non-normal class beats normal, two
 # different non-normal classes give -1 (conflict); per 10 Hz step the majority over its frames.
 
-status: "proposal, to review with the guide (drowsiness labels verified on 3 files; others UNVERIFIED)"
-version: 0.1-proposal
+status: "proposal, to review with the guide (label names checked on 12 files of 3 drivers; class mapping not agreed yet)"
+version: 0.2-proposal
 
 labels:
-  # --- distraction subset: driver actions (UNVERIFIED names) ---
+  # --- distraction subset: driver actions ---
   "driver_actions/safe_drive":
-    {class: normal, event: null, status: UNVERIFIED, note: "the normal-driving label"}
+    {class: normal, event: null, status: verified, note: "the normal-driving label"}
   "driver_actions/texting_right":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual + visual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual + visual"}
   "driver_actions/texting_left":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual + visual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual + visual"}
   "driver_actions/phonecall_right":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "hand-held call"}
+    {class: distracted, event: distraction_episode, status: verified, note: "hand-held call"}
   "driver_actions/phonecall_left":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "hand-held call"}
+    {class: distracted, event: distraction_episode, status: verified, note: "hand-held call"}
   "driver_actions/radio":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "operating the radio"}
+    {class: distracted, event: distraction_episode, status: verified, note: "operating the radio"}
   "driver_actions/drinking":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual"}
   "driver_actions/reach_side":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual + visual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual + visual"}
   "driver_actions/reach_backseat":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual + visual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual + visual"}
   "driver_actions/hair_and_makeup":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED, note: "manual + visual"}
+    {class: distracted, event: distraction_episode, status: verified, note: "manual + visual"}
   "driver_actions/talking_to_passenger":
-    {class: distracted, event: distraction_episode, status: UNVERIFIED,
+    {class: distracted, event: distraction_episode, status: verified,
      note: "REVIEW: cognitive, maybe visual; could also be treated as normal"}
   "driver_actions/change_gear":
-    {class: null, event: null, status: UNVERIFIED,
+    {class: null, event: null, status: verified,
      note: "REVIEW: a normal driving task with one hand off the wheel; ignored for now"}
   "driver_actions/standstill_or_waiting":
     {class: null, event: null, status: UNVERIFIED, note: "car not moving; no class evidence"}
   "driver_actions/unclassified":
-    {class: null, event: null, status: UNVERIFIED, note: "no class evidence"}
+    {class: null, event: null, status: verified, note: "no class evidence"}
 
-  # --- drowsiness subset (UNVERIFIED names) ---
+  # --- drowsiness subset ---
   "eyes_state/open":
     {class: null, event: null, status: verified, note: "open eyes alone say nothing"}
   "eyes_state/close":
@@ -77,12 +76,29 @@ labels:
   "yawning/Yawning without hand":
     {class: drowsy, event: null, status: verified, note: "yawning is a drowsiness sign (03 5.1)"}
 
-  # --- gaze (UNVERIFIED names) ---
+  # --- gaze ---
   "gaze_on_road/looking_road":
-    {class: null, event: null, status: UNVERIFIED, note: "no class evidence on its own"}
+    {class: null, event: null, status: verified, note: "no class evidence on its own"}
   "gaze_on_road/not_looking_road":
-    {class: null, event: distraction_episode, status: UNVERIFIED,
+    {class: null, event: distraction_episode, status: verified,
      note: "only long off-road gaze counts (min_s below); mirror checks must not be distraction"}
+
+  # --- distraction subset: other annotation levels, ignored on purpose. They run in parallel with
+  # driver_actions, which already carries the class (added 2026-12-15) ---
+  "hands_using_wheel/both":
+    {class: null, event: null, status: verified, note: "hand position; not a class"}
+  "hands_using_wheel/only_left":
+    {class: null, event: null, status: verified, note: "also common in normal driving"}
+  "hands_using_wheel/only_right":
+    {class: null, event: null, status: verified, note: "also common in normal driving"}
+  "hands_using_wheel/none":
+    {class: null, event: null, status: verified,
+     note: "REVIEW: rare (756 frames in 9 files); could be evidence for distracted"}
+  "hand_on_gear/hand_on_gear":
+    {class: null, event: null, status: verified, note: "a normal driving task"}
+  "talking/talking":
+    {class: null, event: null, status: verified,
+     note: "REVIEW: speech, also during phone calls; talking_to_passenger is the action label"}
 
 # Event rules: runs of frames of one event type (from all labels mapping to it), gaps of up to
 # merge_gap_s bridged, kept if min_s <= duration < max_s (max_s null = no upper bound).
