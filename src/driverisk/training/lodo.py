@@ -30,6 +30,7 @@ from driverisk.data import schema as S
 from driverisk.data.augment import AugmentConfig, Augmenter
 from driverisk.data.datasets import WindowDataset, window_label
 from driverisk.data.normalize import NormStats
+from driverisk.data.relative import relative_vision
 from driverisk.evaluation import metrics as MX
 from driverisk.models.baselines import SensorLSTM, fit_rule_baseline, rule_features
 from driverisk.utils.seed import make_generator, set_seed
@@ -72,16 +73,32 @@ def stack_windows(ds: WindowDataset, stream: str = "motion") -> Windows:
 
 
 def fold_windows(
-    dataset_dirs: Sequence[str | Path], fold: dict[str, Any], stream: str = "motion"
+    dataset_dirs: Sequence[str | Path],
+    fold: dict[str, Any],
+    stream: str = "motion",
+    relative: bool = False,
 ) -> tuple[Windows, Windows, Windows]:
-    """(train, val, test) windows of one fold; val and test use the training statistics."""
-    train_ds = WindowDataset(dataset_dirs, "train", drivers=fold["train"])
+    """(train, val, test) windows of one fold; val and test use the training statistics.
+
+    `relative` (vision only) first makes every trip's features relative to its own running
+    baseline (`data.relative`), so the training statistics are those of the relative features.
+    """
+    if relative and stream != "vision":
+        raise ValueError("relative features exist for the vision stream only")
+
+    def prepare(ds: WindowDataset) -> WindowDataset:
+        if relative:
+            for trip in ds.trips:
+                trip.x_v = relative_vision(trip.x_v, trip.mask_v)
+        return ds
+
+    train_ds = prepare(WindowDataset(dataset_dirs, "train", drivers=fold["train"]))
     norm = train_ds.fit_norm_stats()
     out = [stack_windows(train_ds, stream)]
     out[0].norm = norm
     for role in ("val", "test"):
         ds = WindowDataset(dataset_dirs, role, norm_stats=norm, drivers=[fold[role]])
-        out.append(stack_windows(ds, stream))
+        out.append(stack_windows(prepare(ds), stream))
     return out[0], out[1], out[2]
 
 

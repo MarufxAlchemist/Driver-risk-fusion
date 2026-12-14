@@ -14,6 +14,7 @@ import pytest
 from driverisk.data import schema as S
 from driverisk.data import splits as SP
 from driverisk.data.datasets import WindowDataset
+from driverisk.data.relative import RELATIVE_FEATURES, relative_vision
 from driverisk.training import lodo as L
 from driverisk.utils.paths import repo_root
 
@@ -99,3 +100,37 @@ def test_script_end_to_end_on_stub(stub_dirs: list[Path], split_file: Path, tmp_
     metrics = json.loads(next((tmp_path / "runs").glob("*/metrics.json")).read_text("utf-8"))
     assert "pred" not in metrics["folds"][0]
     assert script.main([*argv, "--splits", str(tmp_path / "none.json")]) == 2
+
+
+def test_relative_vision_is_causal_and_removes_a_camera_offset() -> None:
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(60, S.DV)).astype(np.float32)
+    mask = np.ones(60, bool)
+    mask[20:25] = False
+    x[30, S.VISION_NAMES.index("ear_left")] = np.nan
+    cols = [S.VISION_NAMES.index(n) for n in RELATIVE_FEATURES]
+    rest = [i for i in range(S.DV) if i not in cols]
+    out = relative_vision(x, mask)
+    np.testing.assert_array_equal(out[:, rest], x[:, rest])
+    np.testing.assert_array_equal(np.isnan(out), np.isnan(x))
+    used = x[:11][:, cols]  # by hand at step 10: the median of steps 0..10
+    np.testing.assert_allclose(out[10, cols], x[10, cols] - np.median(used, 0), atol=1e-6)
+    np.testing.assert_array_equal(relative_vision(x[:40], mask[:40]), out[:40])  # no future
+    shifted = x.copy()
+    shifted[:, cols] += 15.0
+    np.testing.assert_allclose(relative_vision(shifted, mask), out, atol=1e-4)
+    hidden = x.copy()
+    hidden[20:25] = 99.0  # values where the face is not available never enter the baseline
+    np.testing.assert_allclose(relative_vision(hidden, mask)[25:], out[25:], atol=1e-6)
+
+
+def test_relative_fold_normalizes_the_relative_features(
+    stub_dirs: list[Path], split_file: Path
+) -> None:
+    fold = json.loads(split_file.read_text(encoding="utf-8"))["lodo"]["dmd"]["folds"][0]
+    raw, _, _ = L.fold_windows([stub_dirs[1]], fold, "vision")
+    rel, _, _ = L.fold_windows([stub_dirs[1]], fold, "vision", relative=True)
+    i = S.VISION_NAMES.index("ear_mean")
+    assert abs(rel.norm.mean_v[i]) < abs(raw.norm.mean_v[i])
+    with pytest.raises(ValueError, match="vision stream only"):
+        L.fold_windows([stub_dirs[0]], fold, "motion", relative=True)
