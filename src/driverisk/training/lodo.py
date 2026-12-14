@@ -1,4 +1,4 @@
-"""Leave-one-driver-out evaluation of the motion baselines B1 / B2 (docs/04 sections 2 and 4).
+"""Leave-one-driver-out evaluation of the baselines B1, B2 (motion) and B3 (vision), docs/04.
 
 One fold = test driver, validation driver, training drivers, as in the split record
 (`splits.lodo_folds`, fix F16). Rules from docs/04 section 1:
@@ -30,6 +30,7 @@ from driverisk.data import schema as S
 from driverisk.data.augment import AugmentConfig, Augmenter
 from driverisk.data.datasets import WindowDataset, window_label
 from driverisk.data.normalize import NormStats
+from driverisk.data.relative import relative_vision
 from driverisk.evaluation import metrics as MX
 from driverisk.models.baselines import SensorLSTM, fit_rule_baseline, rule_features
 from driverisk.utils.seed import make_generator, set_seed
@@ -39,51 +40,75 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Windows:
-    """Stacked windows of one driver selection. `x_m` is RAW (unnormalized, NaN kept)."""
+    """Stacked windows of one driver selection, one stream. `x` is RAW (unnormalized, NaN kept)."""
 
-    x_m: np.ndarray  # [N, T, 14] float32
-    mask_m: np.ndarray  # [N, T] bool
+    x: np.ndarray  # [N, T, 14] motion or [N, T, 16] vision, float32
+    mask: np.ndarray  # [N, T] bool
     y: np.ndarray  # [N] int64 contract class ids, -1 unlabelled
     trip_id: np.ndarray  # [N] str
     norm: NormStats
+    stream: str = "motion"  # or "vision"
 
     def __len__(self) -> int:
         return len(self.y)
 
 
-def stack_windows(ds: WindowDataset) -> Windows:
-    """All windows of `ds` with its window rule, as arrays (motion stream only)."""
+def stack_windows(ds: WindowDataset, stream: str = "motion") -> Windows:
+    """All windows of `ds` with its window rule, as arrays of one stream."""
+    if stream not in ("motion", "vision"):
+        raise ValueError(f"stream must be 'motion' or 'vision', got {stream!r}")
+    vision = stream == "vision"
     w, n = ds.window_steps, len(ds)
-    x_m = np.empty((n, w, S.DM), np.float32)
-    mask_m = np.empty((n, w), bool)
+    x = np.empty((n, w, S.DV if vision else S.DM), np.float32)
+    mask = np.empty((n, w), bool)
     y = np.empty(n, np.int64)
     trips = []
     for i, (k, s) in enumerate(ds.index):
         trip = ds.trips[k]
-        x_m[i], mask_m[i] = trip.x_m[s : s + w], trip.mask_m[s : s + w]
+        tx, tm = (trip.x_v, trip.mask_v) if vision else (trip.x_m, trip.mask_m)
+        x[i], mask[i] = tx[s : s + w], tm[s : s + w]
         y[i] = window_label(trip.y_cls[s : s + w])
         trips.append(trip.trip_id)
-    return Windows(x_m, mask_m, y, np.array(trips, dtype=object), ds.norm)
+    return Windows(x, mask, y, np.array(trips, dtype=object), ds.norm, stream)
 
 
 def fold_windows(
-    dataset_dirs: Sequence[str | Path], fold: dict[str, Any]
+    dataset_dirs: Sequence[str | Path],
+    fold: dict[str, Any],
+    stream: str = "motion",
+    relative: bool = False,
 ) -> tuple[Windows, Windows, Windows]:
-    """(train, val, test) windows of one fold; val and test use the training statistics."""
-    train_ds = WindowDataset(dataset_dirs, "train", drivers=fold["train"])
+    """(train, val, test) windows of one fold; val and test use the training statistics.
+
+    `relative` (vision only) first makes every trip's features relative to its own running
+    baseline (`data.relative`), so the training statistics are those of the relative features.
+    """
+    if relative and stream != "vision":
+        raise ValueError("relative features exist for the vision stream only")
+
+    def prepare(ds: WindowDataset) -> WindowDataset:
+        if relative:
+            for trip in ds.trips:
+                trip.x_v = relative_vision(trip.x_v, trip.mask_v)
+        return ds
+
+    train_ds = prepare(WindowDataset(dataset_dirs, "train", drivers=fold["train"]))
     norm = train_ds.fit_norm_stats()
-    out = [stack_windows(train_ds)]
+    out = [stack_windows(train_ds, stream)]
     out[0].norm = norm
     for role in ("val", "test"):
         ds = WindowDataset(dataset_dirs, role, norm_stats=norm, drivers=[fold[role]])
-        out.append(stack_windows(ds))
+        out.append(stack_windows(prepare(ds), stream))
     return out[0], out[1], out[2]
 
 
 def window_tensors(win: Windows) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    nan = np.isnan(win.x_m)
-    x = np.where(nan, 0.0, (win.x_m - win.norm.mean_m) / win.norm.std_m).astype(np.float32)
-    return torch.from_numpy(x), torch.from_numpy(nan), torch.from_numpy(win.mask_m)
+    nan = np.isnan(win.x)
+    vision = win.stream == "vision"
+    mean = win.norm.mean_v if vision else win.norm.mean_m
+    std = win.norm.std_v if vision else win.norm.std_m
+    x = np.where(nan, 0.0, (win.x - mean) / std).astype(np.float32)
+    return torch.from_numpy(x), torch.from_numpy(nan), torch.from_numpy(win.mask)
 
 
 def _to_index(y: np.ndarray, classes: Sequence[int]) -> np.ndarray:
@@ -133,10 +158,8 @@ def evaluate(
 def run_rules_fold(
     train: Windows, test: Windows, classes: Sequence[int], n_grid: int
 ) -> dict[str, Any]:
-    rule, train_f1 = fit_rule_baseline(
-        rule_features(train.x_m, train.mask_m), train.y, n_grid, classes
-    )
-    pred = rule.predict(rule_features(test.x_m, test.mask_m))
+    rule, train_f1 = fit_rule_baseline(rule_features(train.x, train.mask), train.y, n_grid, classes)
+    pred = rule.predict(rule_features(test.x, test.mask))
     out = evaluate(test.y, pred, test.trip_id, classes)
     out.update(
         thr_aggressive=rule.thr_aggressive, thr_drowsy=rule.thr_drowsy, train_macro_f1=train_f1
@@ -187,6 +210,10 @@ def augment_config(spec: dict[str, Any] | None) -> AugmentConfig | None:
     )
 
 
+def _build(n_features: int, n_classes: int, cfg: dict[str, Any]) -> SensorLSTM:
+    return SensorLSTM(n_classes, cfg["hidden"], cfg["layers"], cfg["dropout"], n_features)
+
+
 def _predict(model: SensorLSTM, x, nan, mask, batch_size: int) -> np.ndarray:
     model.eval()
     probs = []
@@ -210,8 +237,8 @@ def train_sensor_lstm(
     `augment` (dict for `augment_config`, training windows only) and `label_smoothing`.
     """
     set_seed(seed)
-    model = SensorLSTM(len(classes), cfg["hidden"], cfg["layers"], cfg["dropout"])
     x, nan, mask = window_tensors(train)
+    model = _build(x.shape[-1], len(classes), cfg)
     y = _to_index(train.y, classes)
     keep = y >= 0
     if not keep.any():
@@ -223,6 +250,8 @@ def train_sensor_lstm(
         label_smoothing=float(cfg.get("label_smoothing", 0.0)),
     )
     aug = augment_config(cfg.get("augment"))
+    if aug is not None and train.stream != "motion":
+        raise ValueError("`augment` holds motion operations only")
     tensors = (x[keep], nan[keep], mask[keep], torch.from_numpy(y[keep]))
     data = (
         TensorDataset(*tensors)
@@ -311,7 +340,7 @@ def _train_or_resume(
     """
     if path is not None and path.is_file():
         saved = torch.load(path, weights_only=True)
-        model = SensorLSTM(len(classes), cfg["hidden"], cfg["layers"], cfg["dropout"])
+        model = _build(train.x.shape[-1], len(classes), cfg)
         model.load_state_dict(saved["state"])
         return model, saved["hist"]
     model, hist = train_sensor_lstm(train, val, classes, cfg, seed)
@@ -336,6 +365,7 @@ def tune_and_test_fold(
     candidates: dict[str, dict[str, Any]],
     seeds: Sequence[int],
     checkpoint_dir: Path | None = None,
+    keep_predictions: bool = False,
 ) -> dict[str, Any]:
     """Nested selection inside one fold: choose a B2 setting on the validation driver only.
 
@@ -343,7 +373,8 @@ def tune_and_test_fold(
     validation macro-F1. The highest score wins (ties: the earlier candidate). Only the chosen
     candidate's models are evaluated on the test driver, so no test number of a rejected
     candidate exists. `checkpoint_dir` (optional; one folder per fold and setting) keeps finished
-    trainings so an interrupted study resumes instead of starting again.
+    trainings so an interrupted study resumes instead of starting again. `keep_predictions` adds
+    the chosen models' test predictions (class ids per window) as `pred`.
     """
     if not candidates:
         raise ValueError("no candidates to choose from")
@@ -362,4 +393,7 @@ def tune_and_test_fold(
     for s in seeds:
         model, hist = trained[(chosen, s)]
         per_seed[s] = _test_result(model, hist, test, classes)
+        if keep_predictions:
+            probs = _predict(model, *window_tensors(test), 1024)
+            per_seed[s]["pred"] = np.asarray(classes)[probs.argmax(1)].tolist()
     return {"chosen": chosen, "val_scores": val_scores, "per_seed": per_seed}

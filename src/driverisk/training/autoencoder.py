@@ -41,7 +41,9 @@ _I_SPEED_VAR = S.MOTION_NAMES.index("speed_var_5s")
 
 
 def _subset(win: Windows, keep: np.ndarray) -> Windows:
-    return Windows(win.x_m[keep], win.mask_m[keep], win.y[keep], win.trip_id[keep], win.norm)
+    return Windows(
+        win.x[keep], win.mask[keep], win.y[keep], win.trip_id[keep], win.norm, win.stream
+    )
 
 
 def score_windows(model: LSTMAutoencoder, win: Windows, batch_size: int = 1024) -> np.ndarray:
@@ -58,12 +60,12 @@ def score_windows(model: LSTMAutoencoder, win: Windows, batch_size: int = 1024) 
 
 def reference_scores(win: Windows) -> dict[str, np.ndarray]:
     """Scores that need no training, for comparison with the AE error."""
-    masked = np.where(win.mask_m, win.x_m[..., _I_SPEED_VAR], np.nan)
+    masked = np.where(win.mask, win.x[..., _I_SPEED_VAR], np.nan)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         speed_var = np.nanmean(masked, axis=1)
     return {
-        "max_abs_acc": rule_features(win.x_m, win.mask_m)[:, 0],
+        "max_abs_acc": rule_features(win.x, win.mask)[:, 0],
         "mean_speed_var": speed_var,
     }
 
