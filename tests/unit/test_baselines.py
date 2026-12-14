@@ -158,3 +158,120 @@ def test_script_end_to_end_on_stub(stub_dirs: list[Path], tmp_path: Path, model:
 def test_script_refuses_without_a_split_record(tmp_path: Path) -> None:
     argv = ["--model", "b1", "--splits", str(tmp_path / "missing.json")]
     assert _script().main(argv) == 2
+
+
+# --- B2 regularization study ---
+TINY = {"hidden": 8, "layers": 1, "dropout": 0.0, "epochs": 1, "patience": 1,
+        "batch_size": 64, "lr": 1e-3, "weight_decay": 0.0}  # fmt: skip
+
+
+def test_augment_config_is_motion_only_and_optional() -> None:
+    assert L.augment_config(None) is None and L.augment_config({}) is None
+    a = L.augment_config({"jitter_sigma": 0.1, "scale_range": [0.8, 1.2], "rotation_deg": 3})
+    assert a.motion_jitter_sigma == 0.1 and a.motion_scale_range == (0.8, 1.2)
+    assert a.vision_jitter_sigma == 0.0 and a.face_drop_prob == 0.0
+
+
+def test_augmented_windows_change_only_valid_entries(stub_dirs: list[Path], fold: dict) -> None:
+    train, _, _ = L.fold_windows(stub_dirs, fold)
+    x, nan, mask = L.window_tensors(train)
+    y = torch.zeros(len(x), dtype=torch.int64)
+    cfg = L.augment_config({"jitter_sigma": 0.5, "scale_range": [0.5, 1.5], "rotation_deg": 10})
+    ds = L._AugmentedWindows(x, nan, mask, y, train.norm, cfg, seed=0)
+    changed = False
+    for i in range(0, len(ds), max(1, len(ds) // 20)):
+        ax, anan, amask, ay = ds[i]
+        invalid = ~(mask[i][:, None] & ~nan[i])
+        assert torch.equal(ax[invalid], x[i][invalid])  # unavailable / NaN entries untouched
+        assert torch.equal(anan, nan[i]) and torch.equal(amask, mask[i]) and ay == y[i]
+        changed |= not torch.equal(ax, x[i])
+    assert changed
+    off = L.augment_config({"jitter_sigma": 0.0, "scale_range": [1, 1], "rotation_deg": 0})
+    same = L._AugmentedWindows(x, nan, mask, y, train.norm, off, seed=0)
+    assert torch.equal(same[0][0], x[0])
+
+
+def test_augmentation_and_label_smoothing_train(stub_dirs: list[Path], fold: dict) -> None:
+    train, val, _ = L.fold_windows(stub_dirs, fold)
+    cfg = {**TINY, "label_smoothing": 0.1, "augment": {"jitter_sigma": 0.05}}
+    _, hist = L.train_sensor_lstm(train, val, CLASSES, cfg, seed=0)
+    assert np.isfinite(hist["train_loss"]).all()
+
+
+def test_nested_selection_scores_only_the_chosen_candidate(
+    stub_dirs: list[Path], fold: dict
+) -> None:
+    train, val, test = L.fold_windows(stub_dirs, fold)
+    cands = {"a": TINY, "b": dict(TINY), "c": {**TINY, "hidden": 4}}  # a and b are identical
+    out = L.tune_and_test_fold(train, val, test, CLASSES, cands, seeds=[0, 1])
+    assert set(out["val_scores"]) == {"a", "b", "c"}
+    assert out["val_scores"]["a"] == out["val_scores"]["b"]
+    best = max(out["val_scores"].values())
+    assert out["val_scores"][out["chosen"]] == best
+    assert out["chosen"] != "b"  # a tie goes to the earlier candidate
+    assert set(out["per_seed"]) == {0, 1} and "macro_f1" in out["per_seed"][0]
+    with pytest.raises(ValueError, match="no candidates"):
+        L.tune_and_test_fold(train, val, test, CLASSES, {}, seeds=[0])
+
+
+def test_interrupted_selection_resumes_to_the_same_result(
+    stub_dirs: list[Path], fold: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train, val, test = L.fold_windows(stub_dirs, fold)
+    cands = {"a": TINY, "b": {**TINY, "hidden": 4}}
+    full = L.tune_and_test_fold(train, val, test, CLASSES, cands, seeds=[0, 1])
+    real, calls = L.train_sensor_lstm, []
+
+    def counted(*args):
+        calls.append(args)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(L, "train_sensor_lstm", counted)
+    with pytest.raises(KeyboardInterrupt):
+        L.tune_and_test_fold(train, val, test, CLASSES, cands, [0, 1], tmp_path / "f")
+    resumed = L.tune_and_test_fold(train, val, test, CLASSES, cands, [0, 1], tmp_path / "f")
+    assert len(calls) == 5  # 2 finished + 1 interrupted + only the 2 missing ones
+    assert json.dumps(resumed, sort_keys=True) == json.dumps(full, sort_keys=True)
+
+
+def _tune_script():
+    spec = importlib.util.spec_from_file_location(
+        "tune_b2_uah", repo_root() / "scripts" / "tune_b2_uah.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tune_script_end_to_end_on_stub(
+    stub_dirs: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifests = {"uah/manifest.csv": pd.read_csv(stub_dirs[0] / "manifest.csv", dtype=str)}
+    record = SP.build_split_record(
+        manifests, seed=0, fractions={"train": 0.5, "val": 0.25, "test": 0.25},
+        lodo_datasets=["uah"],
+    )  # fmt: skip
+    split = tmp_path / "splits.json"
+    split.write_text(SP.dump_split_record(record), encoding="utf-8")
+    root = tmp_path / "exp"
+    argv = ["--seeds", "0", "--folds", "0", "--candidates", "base", "aug", "--data-dirs",
+            str(stub_dirs[0]), "--splits", str(split), "--epochs", "1",
+            "--experiments-root", str(root)]  # fmt: skip
+    script = _tune_script()
+    assert script.main(argv) == 0
+    rows = list(csv.DictReader((root / "results.csv").open(encoding="utf-8")))
+    assert rows[0]["name"] == "b2-tuned-uah-lodo" and rows[0]["status"] == "ok"
+    text = (root / "baselines" / "b2_tuned_uah.md").read_text(encoding="utf-8")
+    assert "`base`" in text and "`aug`" in text and "Rejected candidates" in text
+    assert script.main([*argv[:6], "--candidates", "nope"]) == 2
+    work = list((root / "runs").glob("b2_tuning_*"))
+    assert len(work) == 1 and [p.name for p in work[0].iterdir()] == ["fold0.json"]
+
+    def no_training(*_args):
+        raise AssertionError("a finished fold was trained again")
+
+    monkeypatch.setattr(L, "tune_and_test_fold", no_training)
+    assert script.main(argv) == 0  # read back from fold0.json
+    assert (root / "baselines" / "b2_tuned_uah.md").read_text(encoding="utf-8") == text

@@ -39,3 +39,21 @@ b2:                                  # sensor-only LSTM (models/baselines.py Sen
   batch_size: 128
   lr: 1.0e-3                         # docs/04 section 6 default for feature models
   weight_decay: 1.0e-2
+
+# B2 regularization study (2026-12-07). Fixed before any run. Each entry overrides `b2`.
+# Selection is nested per fold: every candidate x seed is trained, the fold's VALIDATION driver
+# picks the candidate (mean over seeds of the best val macro-F1, ties -> earlier entry), and only
+# the chosen candidate is scored on the fold's test driver (scripts/tune_b2_uah.py).
+# Why: B2 picked epoch 0-1 in 8 of 18 trainings, i.e. it overfits the training drivers at once.
+b2_tuning:
+  candidates:
+    base: {}                                   # the B2 settings above, unchanged
+    aug:                                       # data/augment.py, motion operations only
+      augment: {jitter_sigma: 0.05, scale_range: [0.9, 1.1], rotation_deg: 5.0}
+    drop3: {dropout: 0.3}
+    small: {hidden: 32, dropout: 0.3}
+    aug_reg:
+      augment: {jitter_sigma: 0.05, scale_range: [0.9, 1.1], rotation_deg: 5.0}
+      dropout: 0.3
+      weight_decay: 5.0e-2
+    slow: {lr: 3.0e-4}

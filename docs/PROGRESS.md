@@ -4,6 +4,23 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-15): B2 regularization study (no gain)
+
+Branch `feat/b-b2-tuning`. Question: B2 overfits the training drivers (epoch 0-1 in 8 of 18 trainings); do augmentation, dropout, a smaller network, weight decay or a lower learning rate help? Six settings fixed on 2026-12-07 before any run (`configs/baselines_uah.yaml`, `b2_tuning`). In each of the 6 folds the validation driver chooses the setting; only the chosen one is scored on the test driver (108 trainings, 96 min on the laptop CPU, commit `de36961`).
+
+| | test macro-F1 | trip accuracy |
+|---|---|---|
+| B2 as first run (2026-12-04) | 0.660 ± 0.003 | 0.894 ± 0.036 |
+| B2, setting chosen per fold | 0.657 ± 0.004 | 0.905 ± 0.041 |
+
+- **No improvement.** The six settings lie within 0.005 of each other on validation (means 0.667-0.672), the unchanged one is the highest, and the choice differs from fold to fold (`base` 2x, `aug_reg` 2x, `slow` 2x). The trip-accuracy difference is below one standard deviation.
+- So regularization is not what limits B2. The original B2 settings stay the reference baseline (0.660).
+- The study was interrupted twice on 2026-12-07 without a result file (fold 0 had finished; this run gave the same numbers for it). The script now saves every finished training and fold and resumes (`scripts/tune_b2_uah.py`); model weights are deleted after each fold.
+
+Tests **461 passed**, lint clean. Full table: `experiments/baselines/b2_tuned_uah.md`.
+
+---
+
 ## P2 work log (2026-12-04, later): Stage 1 LSTM autoencoder on UAH (P2-B2)
 
 Branch `feat/b-lstm-ae`. `models/lstm_autoencoder.py` (LSTM encoder -> 16-d latent -> LSTM decoder over the 14 motion features, 16k params); `training/autoencoder.py`; `scripts/train_lstm_ae_uah.py`; `metrics.roc_auc` (tested against a brute-force pair count, ties included). Same 6 leave-one-driver-out folds and 3 seeds as B1/B2. **Trained on the training drivers' normal windows only; epoch chosen by the validation driver's normal-window loss, so no abnormal label is used anywhere before the test.** Score = window reconstruction MSE over available, non-NaN entries.
