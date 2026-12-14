@@ -1,8 +1,8 @@
-"""Motion-only baselines (docs/04 section 4): B1 rule thresholds and B2 sensor-only LSTM.
+"""Single-stream baselines (docs/04 section 4): B1 rules, B2 sensor-only and B3 camera-only LSTM.
 
-Both see only the motion stream `x_m` of a window (contract section 7). Class outputs are
-indices into a `classes` list (contract class ids), so a 3-class UAH model maps index i to
-`classes[i]`.
+B3 is the B2 network on the vision stream `x_v` (`n_features=16`). B1 and B2 see only the motion
+stream `x_m` of a window (contract section 7). Class outputs are indices into a `classes` list
+(contract class ids), so a 3-class UAH model maps index i to `classes[i]`.
 
 B1 rule (two thresholds, learned on the training drivers by grid search, nothing else):
     aggressive  if the window's largest |acc_long| or |acc_lat| (m/s^2) >= thr_aggressive
@@ -102,6 +102,7 @@ def fit_rule_baseline(
 class SensorLSTM(nn.Module):
     """B2: one-direction LSTM over `[x_m, nan_m, mask_m]`, so it can run causally live.
 
+    B3 is the same network with the vision stream (`n_features = S.DV`) in place of motion.
     Unavailable steps are zeroed and flagged; the window summary is the last hidden state
     concatenated with the mean of hidden states over available steps.
     """
@@ -112,10 +113,11 @@ class SensorLSTM(nn.Module):
         hidden: int = 64,
         layers: int = 1,
         dropout: float = 0.1,
+        n_features: int = S.DM,
     ) -> None:
         super().__init__()
         self.lstm = nn.LSTM(
-            2 * S.DM + 1,
+            2 * n_features + 1,
             hidden,
             num_layers=layers,
             batch_first=True,
@@ -124,7 +126,7 @@ class SensorLSTM(nn.Module):
         self.head = nn.Sequential(nn.Dropout(dropout), nn.Linear(2 * hidden, n_classes))
 
     def forward(self, x_m: Tensor, nan_m: Tensor, mask_m: Tensor) -> Tensor:
-        """`x_m [B, T, 14]` normalized with NaN already 0, `nan_m` same shape, `mask_m [B, T]`."""
+        """`x_m [B, T, n_features]` normalized, NaN as 0; `nan_m` same shape; `mask_m [B, T]`."""
         m = mask_m[..., None].to(x_m.dtype)
         h, (h_n, _) = self.lstm(torch.cat([x_m * m, nan_m.to(x_m.dtype), m], dim=-1))
         pooled = (h * m).sum(1) / m.sum(1).clamp(min=1.0)

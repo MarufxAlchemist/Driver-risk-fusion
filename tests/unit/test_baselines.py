@@ -108,7 +108,7 @@ def test_fold_windows_use_training_statistics(stub_dirs: list[Path], fold: dict)
     train, val, test = L.fold_windows(stub_dirs, fold)
     assert len(train) and len(val) and len(test)
     assert val.norm is train.norm and test.norm is train.norm
-    assert train.x_m.shape[1:] == (S.WINDOW_STEPS, S.DM)
+    assert train.x.shape[1:] == (S.WINDOW_STEPS, S.DM)
 
 
 def test_lstm_training_is_reproducible(stub_dirs: list[Path], fold: dict) -> None:
