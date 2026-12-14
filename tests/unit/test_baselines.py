@@ -214,6 +214,28 @@ def test_nested_selection_scores_only_the_chosen_candidate(
         L.tune_and_test_fold(train, val, test, CLASSES, {}, seeds=[0])
 
 
+def test_interrupted_selection_resumes_to_the_same_result(
+    stub_dirs: list[Path], fold: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train, val, test = L.fold_windows(stub_dirs, fold)
+    cands = {"a": TINY, "b": {**TINY, "hidden": 4}}
+    full = L.tune_and_test_fold(train, val, test, CLASSES, cands, seeds=[0, 1])
+    real, calls = L.train_sensor_lstm, []
+
+    def counted(*args):
+        calls.append(args)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(L, "train_sensor_lstm", counted)
+    with pytest.raises(KeyboardInterrupt):
+        L.tune_and_test_fold(train, val, test, CLASSES, cands, [0, 1], tmp_path / "f")
+    resumed = L.tune_and_test_fold(train, val, test, CLASSES, cands, [0, 1], tmp_path / "f")
+    assert len(calls) == 5  # 2 finished + 1 interrupted + only the 2 missing ones
+    assert json.dumps(resumed, sort_keys=True) == json.dumps(full, sort_keys=True)
+
+
 def _tune_script():
     spec = importlib.util.spec_from_file_location(
         "tune_b2_uah", repo_root() / "scripts" / "tune_b2_uah.py"
@@ -223,7 +245,9 @@ def _tune_script():
     return module
 
 
-def test_tune_script_end_to_end_on_stub(stub_dirs: list[Path], tmp_path: Path) -> None:
+def test_tune_script_end_to_end_on_stub(
+    stub_dirs: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     manifests = {"uah/manifest.csv": pd.read_csv(stub_dirs[0] / "manifest.csv", dtype=str)}
     record = SP.build_split_record(
         manifests, seed=0, fractions={"train": 0.5, "val": 0.25, "test": 0.25},
@@ -242,3 +266,12 @@ def test_tune_script_end_to_end_on_stub(stub_dirs: list[Path], tmp_path: Path) -
     text = (root / "baselines" / "b2_tuned_uah.md").read_text(encoding="utf-8")
     assert "`base`" in text and "`aug`" in text and "Rejected candidates" in text
     assert script.main([*argv[:6], "--candidates", "nope"]) == 2
+    work = list((root / "runs").glob("b2_tuning_*"))
+    assert len(work) == 1 and [p.name for p in work[0].iterdir()] == ["fold0.json"]
+
+    def no_training(*_args):
+        raise AssertionError("a finished fold was trained again")
+
+    monkeypatch.setattr(L, "tune_and_test_fold", no_training)
+    assert script.main(argv) == 0  # read back from fold0.json
+    assert (root / "baselines" / "b2_tuned_uah.md").read_text(encoding="utf-8") == text

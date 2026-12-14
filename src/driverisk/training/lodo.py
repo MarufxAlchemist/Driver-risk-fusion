@@ -296,6 +296,38 @@ def _test_result(
     return out
 
 
+def _train_or_resume(
+    train: Windows,
+    val: Windows,
+    classes: Sequence[int],
+    cfg: dict[str, Any],
+    seed: int,
+    path: Path | None,
+) -> tuple[SensorLSTM, dict[str, Any]]:
+    """`train_sensor_lstm`, or the finished training saved at `path` if there is one.
+
+    The file appears only once a training is complete (written beside it, then renamed), so an
+    interrupted training is redone from its start with the same seed.
+    """
+    if path is not None and path.is_file():
+        saved = torch.load(path, weights_only=True)
+        model = SensorLSTM(len(classes), cfg["hidden"], cfg["layers"], cfg["dropout"])
+        model.load_state_dict(saved["state"])
+        return model, saved["hist"]
+    model, hist = train_sensor_lstm(train, val, classes, cfg, seed)
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        kept = {
+            "best_epoch": int(hist["best_epoch"]),
+            "epochs_run": int(hist["epochs_run"]),
+            "best_val_macro_f1": float(hist["best_val_macro_f1"]),
+        }
+        tmp = path.with_suffix(".tmp")
+        torch.save({"state": model.state_dict(), "hist": kept}, tmp)
+        tmp.replace(path)
+    return model, hist
+
+
 def tune_and_test_fold(
     train: Windows,
     val: Windows,
@@ -303,13 +335,15 @@ def tune_and_test_fold(
     classes: Sequence[int],
     candidates: dict[str, dict[str, Any]],
     seeds: Sequence[int],
+    checkpoint_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Nested selection inside one fold: choose a B2 setting on the validation driver only.
 
     Every candidate is trained with every seed; its score is the mean over seeds of the best
     validation macro-F1. The highest score wins (ties: the earlier candidate). Only the chosen
     candidate's models are evaluated on the test driver, so no test number of a rejected
-    candidate exists.
+    candidate exists. `checkpoint_dir` (optional; one folder per fold and setting) keeps finished
+    trainings so an interrupted study resumes instead of starting again.
     """
     if not candidates:
         raise ValueError("no candidates to choose from")
@@ -317,7 +351,8 @@ def tune_and_test_fold(
     val_scores: dict[str, float] = {}
     for name, cfg in candidates.items():
         for s in seeds:
-            trained[(name, s)] = train_sensor_lstm(train, val, classes, cfg, s)
+            path = checkpoint_dir / f"{name}_s{s}.pt" if checkpoint_dir is not None else None
+            trained[(name, s)] = _train_or_resume(train, val, classes, cfg, s, path)
         val_scores[name] = float(
             np.mean([trained[(name, s)][1]["best_val_macro_f1"] for s in seeds])
         )

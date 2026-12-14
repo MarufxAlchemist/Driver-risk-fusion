@@ -9,29 +9,70 @@ leave-one-driver-out fold, every candidate is trained with every seed; the fold'
 driver picks one (training/lodo.py `tune_and_test_fold`); only that one is scored on the test
 driver. One logged run per seed ("b2-tuned-uah-lodo"); summary in
 experiments/baselines/b2_tuned_uah.md.
+
+Resumes after an interruption: finished trainings and folds are kept in the git-ignored
+experiments/runs/b2_tuning_<key>/. The key covers the settings, the split, the processed data's
+manifest, the torch version and the training code, so a change to any of them starts afresh. The
+model weights of a fold are deleted once its result is saved; --fresh ignores saved work.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
 from driverisk.data import schema as S
 from driverisk.training import lodo as L
 from driverisk.utils.config import deep_merge, load_config
 from driverisk.utils.experiment import file_sha256, start_run
-from driverisk.utils.paths import data_dir, experiments_dir
+from driverisk.utils.paths import data_dir, experiments_dir, repo_root
 
 
 def _fmt(values: list[float]) -> str:
     a = np.asarray(values, dtype=np.float64)
     return f"{a.mean():.3f} ± {a.std(ddof=1):.3f}" if len(a) > 1 else f"{a.mean():.3f}"
+
+
+# Code whose change could change a training result.
+_CODE = ("training/lodo.py", "models/baselines.py", "data/augment.py", "data/datasets.py",
+         "data/normalize.py", "evaluation/metrics.py", "utils/seed.py")  # fmt: skip
+
+
+def study_key(payload: Any, dirs: list[Path]) -> str:
+    """Short hash of everything that decides the results."""
+    src = repo_root() / "src" / "driverisk"
+    files = [src / c for c in _CODE] + [Path(d) / "manifest.csv" for d in dirs]
+    blob = json.dumps([payload, torch.__version__, [file_sha256(f) for f in files]], sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
+def run_fold(
+    dirs: list[Path], fold: dict, classes: list[int], candidates: dict, seeds: list[int],
+    work: Path,
+) -> dict[str, Any]:  # fmt: skip
+    """One fold's result, read from `work` if it was finished before."""
+    done = work / f"fold{fold['fold']}.json"
+    if done.is_file():
+        o = json.loads(done.read_text(encoding="utf-8"))
+        o["per_seed"] = {int(s): r for s, r in o["per_seed"].items()}
+        return o
+    ckpt = work / f"fold{fold['fold']}"
+    train, val, test = L.fold_windows(dirs, fold)
+    o = L.tune_and_test_fold(train, val, test, classes, candidates, seeds, ckpt)
+    tmp = done.with_suffix(".tmp")
+    tmp.write_text(json.dumps(o, indent=1), encoding="utf-8")
+    tmp.replace(done)
+    shutil.rmtree(ckpt, ignore_errors=True)  # the weights are not needed any more
+    return o
 
 
 def summary_markdown(
@@ -101,8 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--splits", type=Path, default=None)
     p.add_argument("--epochs", type=int, default=None, help="override epochs (smoke runs)")
     p.add_argument("--experiments-root", type=Path, default=None)
+    p.add_argument("--fresh", action="store_true", help="ignore saved trainings and folds")
     args = p.parse_args(argv)
-    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s")
+    logging.getLogger(L.__name__).setLevel(logging.INFO)
 
     cfg = load_config(args.config)
     all_cands = cfg["b2_tuning"]["candidates"]
@@ -133,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
 
     run_cfg = {"seed_list": seeds, "classes": cfg["classes"], "data": cfg["data"],
                "candidates": candidates}  # fmt: skip
+    work = root / "runs" / f"b2_tuning_{study_key([run_cfg, record['lodo']], dirs)}"
+    if args.fresh:
+        shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
     runs = {
         s: start_run(
             "b2-tuned-uah-lodo", run_cfg, s, root=root, setting="uah-lodo", split_file=split_path
@@ -142,8 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     fold_out: list[dict[str, Any]] = []
     try:
         for fold in folds:
-            train, val, test = L.fold_windows(dirs, fold)
-            o = L.tune_and_test_fold(train, val, test, classes, candidates, seeds)
+            o = run_fold(dirs, fold, classes, candidates, seeds, work)
             fold_out.append(o)
             print(
                 f"fold {fold['fold']} test {fold['test']}: chose {o['chosen']} "
