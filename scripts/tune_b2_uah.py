@@ -19,7 +19,6 @@ model weights of a fold are deleted once its result is saved; --fresh ignores sa
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import shutil
@@ -28,31 +27,17 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 
 from driverisk.data import schema as S
 from driverisk.training import lodo as L
 from driverisk.utils.config import deep_merge, load_config
-from driverisk.utils.experiment import file_sha256, start_run
-from driverisk.utils.paths import data_dir, experiments_dir, repo_root
+from driverisk.utils.experiment import file_sha256, start_run, study_key
+from driverisk.utils.paths import data_dir, experiments_dir
 
 
 def _fmt(values: list[float]) -> str:
     a = np.asarray(values, dtype=np.float64)
     return f"{a.mean():.3f} ± {a.std(ddof=1):.3f}" if len(a) > 1 else f"{a.mean():.3f}"
-
-
-# Code whose change could change a training result.
-_CODE = ("training/lodo.py", "models/baselines.py", "data/augment.py", "data/datasets.py",
-         "data/normalize.py", "evaluation/metrics.py", "utils/seed.py")  # fmt: skip
-
-
-def study_key(payload: Any, dirs: list[Path]) -> str:
-    """Short hash of everything that decides the results."""
-    src = repo_root() / "src" / "driverisk"
-    files = [src / c for c in _CODE] + [Path(d) / "manifest.csv" for d in dirs]
-    blob = json.dumps([payload, torch.__version__, [file_sha256(f) for f in files]], sort_keys=True)
-    return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
 def run_fold(

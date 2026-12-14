@@ -87,6 +87,18 @@ def file_sha256(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def study_key(payload: Any, data_dirs: list[Path]) -> str:
+    """Short hash of everything that decides a resumable study's results: `payload` (settings,
+    folds), the torch version, the training code and the manifests of the processed data."""
+    src = Path(__file__).resolve().parents[1]
+    code = sorted(
+        p for d in ("data", "evaluation", "models", "training") for p in (src / d).glob("*.py")
+    )
+    files = [*code, src / "utils" / "seed.py", *(Path(d) / "manifest.csv" for d in data_dirs)]
+    blob = json.dumps([payload, torch.__version__, [file_sha256(f) for f in files]], sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
 def make_run_id(name: str, seed: int, commit: str, now: datetime) -> str:
     slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "run"
     return f"{now.strftime('%Y%m%d-%H%M%S')}_{slug}_s{seed}_{commit}"
