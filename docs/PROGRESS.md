@@ -4,6 +4,30 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-15, later): B2 with more past context (clear gain)
+
+Branch `feat/b-b2-context`. Regularization did not help B2 (entry below), but B2 scores 0.66 per 5 s window and 0.89 when a whole trip votes. So: does more past context help? Nine candidates `w+s` fixed before the run (window of w seconds, class probabilities averaged over the last s seconds), all causal and using at most 60 s of the past. Same network, training, 6 leave-one-driver-out folds and 3 seeds; the validation driver chooses. Every candidate is scored at the same decision times (from 60 s into each trip), so B2 itself is 0.674 here, not 0.660. 56 min on CPU, commit `3706140`.
+
+| Test drivers (mean over folds, ± std over seeds) | macro-F1 | balanced acc | ECE | trip acc |
+|---|---|---|---|---|
+| B2 (`5+1`) | 0.674 ± 0.004 | 0.681 ± 0.004 | 0.095 ± 0.003 | 0.917 ± 0.036 |
+| B2 with chosen context | **0.800 ± 0.009** | 0.801 ± 0.009 | 0.116 ± 0.008 | 0.925 ± 0.029 |
+
+- **+0.126 macro-F1, positive in all 6 folds and all 3 seeds** (+0.06 to +0.22). F1 rises for normal (0.71 -> 0.83), aggressive (0.64 -> 0.74) and drowsy (0.68 -> 0.83).
+- Averaging alone gives most of it: on validation `5+55` (0.824) equals `15+45` (0.824) and `30+30` (0.820). The simplest version is the original B2 with its outputs averaged over 55 s, with no retraining.
+
+Limits, to state wherever this number is used:
+- **UAH labels are per trip**, so the true class never changes inside a trip and averaging can only help. Real drivers change state within a trip; this gain will be smaller there and is untested.
+- It reacts slowly: with 60 s of context a change of style shows up after tens of seconds. It suits a slowly changing driver-state score, **not** sudden events or early warning, which need the 5 s window.
+- Every fold chose a candidate that uses the full 60 s, so the limit, not the data, set the amount of context.
+- Trip accuracy does not change beyond noise, and calibration (ECE) gets slightly worse.
+- The idea came from B2's trip accuracy on the test drivers, so the test drivers were not completely untouched by the design; the choice among candidates used validation only.
+- The 5 s window of the data contract is unchanged.
+
+Tests **471 passed**, lint clean. Full table: `experiments/baselines/b2_context_uah.md`.
+
+---
+
 ## P2 work log (2026-12-15): B2 regularization study (no gain)
 
 Branch `feat/b-b2-tuning`. Question: B2 overfits the training drivers (epoch 0-1 in 8 of 18 trainings); do augmentation, dropout, a smaller network, weight decay or a lower learning rate help? Six settings fixed on 2026-12-07 before any run (`configs/baselines_uah.yaml`, `b2_tuning`). In each of the 6 folds the validation driver chooses the setting; only the chosen one is scored on the test driver (108 trainings, 96 min on the laptop CPU, commit `de36961`).
