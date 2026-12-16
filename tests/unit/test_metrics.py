@@ -85,6 +85,28 @@ def test_average_precision() -> None:
     assert M.average_precision(np.array([1, -1, 0]), np.array([0.9, 0.99, 0.1])) == 1.0
 
 
+def test_roc_auc_hand_computed() -> None:
+    # positives 0.9, 0.7; negatives 0.8, 0.1 -> pairs (P>N): 0.9>0.8, 0.9>0.1, 0.7>0.1 = 3 of 4
+    y = np.array([1, 0, 1, 0])
+    assert M.roc_auc(y, np.array([0.9, 0.8, 0.7, 0.1])) == pytest.approx(0.75)
+    # one tie between a positive and a negative counts 1/2: pairs 1 (0.5>0.2) + 0.5 = 1.5 of 2
+    assert M.roc_auc(np.array([1, 0, 0]), np.array([0.5, 0.5, 0.2])) == pytest.approx(0.75)
+    assert M.roc_auc(np.array([1, 1, 0, 0]), np.array([1.0, 2.0, 3.0, 4.0])) == 0.0
+    assert np.isnan(M.roc_auc(np.array([1, 1]), np.array([0.1, 0.2])))
+    # unknown labels and NaN scores are skipped
+    assert M.roc_auc(np.array([1, -1, 0, 1]), np.array([0.9, 0.0, 0.1, np.nan])) == 1.0
+
+
+def test_roc_auc_equals_brute_force_pair_count() -> None:
+    rng = np.random.default_rng(1)
+    y = rng.integers(0, 2, 300)
+    s = np.round(rng.normal(size=300) + y, 1)  # rounding creates many ties
+    pos, neg = s[y == 1], s[y == 0]
+    diff = pos[:, None] - neg[None, :]
+    want = ((diff > 0).sum() + 0.5 * (diff == 0).sum()) / diff.size
+    assert M.roc_auc(y, s) == pytest.approx(want)
+
+
 def test_pr_auc_per_horizon() -> None:
     y = np.array([[1, 0, -1], [0, 1, 0], [1, 1, 1]])
     s = np.array([[0.9, 0.1, 0.5], [0.2, 0.8, 0.3], [0.7, 0.6, 0.9]])

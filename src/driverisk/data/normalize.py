@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,7 +69,10 @@ def _moments(
     if not valid:
         return np.zeros(dim, np.float32), np.ones(dim, np.float32)
     stacked = np.concatenate(valid, axis=0).astype(np.float64)
-    with np.errstate(all="ignore"):
+    # An all-NaN feature (UAH yaw_rate, own-data lane_offset) warns "Mean of empty slice"; its
+    # NaN result is replaced below, so the warning is expected and silenced.
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
         mean = np.nanmean(stacked, axis=0)
         std = np.nanstd(stacked, axis=0)
     mean = np.where(np.isnan(mean), 0.0, mean)  # all-NaN feature (e.g. lane_offset on own data)

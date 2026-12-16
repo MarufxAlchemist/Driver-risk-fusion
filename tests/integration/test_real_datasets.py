@@ -3,16 +3,18 @@
 The datasets are not in git (licences), so CI skips these; they run on a machine that has
 `data/raw/uah_driveset` and `data/raw/dmd`. Every expected number below was measured on the real
 files on 2026-11-18 (docs/PROGRESS.md) and guards the quirks the loaders had to learn:
-NORMAL1/NORMAL2 folder names, 12-column GPS, lane states 1 and 2, a yaw column that is phone
-attitude, repeated start-up timestamps, one exact duplicated block, unsorted and empty event files,
-editor backup files.
+NORMAL1/NORMAL2 folder names, 12-column GPS, lane states 1 and 2, attitude in radians (checked
+2026-12-04), repeated start-up timestamps, one exact duplicated block, unsorted and empty event
+files, editor backup files.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from driverisk.data import dmd as D
@@ -61,7 +63,9 @@ def test_the_quirky_real_routes_convert_and_validate(fragment: str, check: str) 
     from driverisk.data.validate import validate_trip_frame
 
     assert validate_trip_frame(trip.frame, trip.meta) == [], check
-    assert trip.frame["m_yaw_rate"].isna().all()  # yaw column is phone attitude, never used
+    assert trip.frame["m_yaw_rate"].isna().all()  # yaw column is mis-scaled, never used
+    # roll is about -1.56 rad in every real file, so in degrees it must be near -89
+    assert trip.frame["m_roll"].median() == pytest.approx(-89.0, abs=3.0)
     assert np.isfinite(trip.frame["m_speed"]).mean() > 0.95
     assert trip.frame["m_acc_long"].abs().max() > 0.1  # not all zero: converted, not dropped
 
@@ -119,6 +123,21 @@ def test_dmd_drowsiness_annotations_parse_with_no_unknown_label(session: str) ->
     assert set(labelled.tolist()) <= {S.CLASS_TO_ID["drowsy"]}  # these files carry no normal label
 
 
+DISTRACTION_SESSIONS = sorted(DMD_ROOT.rglob("*_rgb_ann_distraction.json"))
+
+
+@needs_dmd
+@pytest.mark.skipif(not DISTRACTION_SESSIONS, reason="no DMD distraction files")
+def test_dmd_distraction_annotations_parse_and_give_both_classes() -> None:
+    label_map = D.load_label_map()
+    found: set[int] = set()
+    for path in DISTRACTION_SESSIONS:
+        res = D.dmd_labels(D.load_openlabel(path), label_map, fps=29.76)
+        assert res.report.unknown_labels == {} and res.report.problems == [], path.name[:7]
+        found |= set(res.y_cls.tolist())
+    assert found == {S.UNLABELED, S.CLASS_TO_ID["normal"], S.CLASS_TO_ID["distracted"]}
+
+
 DMD_CACHE = data_dir() / "interim" / "dmd"
 needs_dmd_cache = pytest.mark.skipif(
     not (DMD_ROOT.is_dir() and DMD_CACHE.is_dir() and any(DMD_CACHE.glob("*.npz"))),
@@ -161,3 +180,39 @@ def test_dmd_eye_closure_detection_matches_the_human_annotation() -> None:
     assert len(truth) > 5000 and truth.mean() > 0.05
     tp, fp, fn = (pred & truth).sum(), (pred & ~truth).sum(), (~pred & truth).sum()
     assert 2 * tp / (2 * tp + fp + fn) > 0.95
+
+
+DMD_PROCESSED = data_dir() / "processed" / "dmd"
+
+
+@needs_dmd
+@pytest.mark.skipif(
+    not any(DMD_PROCESSED.glob("*_01_meta.json")) or not DISTRACTION_SESSIONS,
+    reason="no processed DMD distraction trips",
+)
+def test_dmd_head_pose_signs_match_what_the_driver_does() -> None:
+    """Contract 4.1: yaw + = driver's right, pitch + = up. Measured 2026-12-15: yaw -16 deg when
+    texting left, +16 right, +42 towards the passenger; pitch falls in both texting cases."""
+    median: dict[str, list[np.ndarray]] = {}
+    annotations = {p.name: p for p in DISTRACTION_SESSIONS}
+    for meta_path in sorted(DMD_PROCESSED.glob("*_meta.json")):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        ann = annotations.get(meta["dmd"]["annotation"])
+        if ann is None:
+            continue
+        frame = pd.read_parquet(DMD_PROCESSED / f"{meta['trip_id']}.parquet")
+        pose = frame[["v_head_yaw", "v_head_pitch"]].to_numpy()
+        rate = meta["dmd"]["video_fps"] * S.STEP_S  # video frames per step
+        steps: dict[str, list[np.ndarray]] = {}
+        for iv in D.parse_openlabel(D.load_openlabel(ann)).intervals:
+            span = slice(int(np.ceil(iv.frame_start / rate)), int(iv.frame_end / rate) + 1)
+            steps.setdefault(iv.label.split("/")[1], []).append(pose[span])
+        base = np.nanmedian(np.concatenate(steps["safe_drive"]), axis=0)
+        for name in ("texting_left", "texting_right", "talking_to_passenger"):
+            if name in steps:
+                value = np.nanmedian(np.concatenate(steps[name]), axis=0) - base
+                median.setdefault(name, []).append(value)
+    mean = {k: np.mean(v, axis=0) for k, v in median.items()}
+    assert mean["texting_left"][0] < -5 < 5 < mean["texting_right"][0]
+    assert mean["talking_to_passenger"][0] > 20  # the passenger sits on the right (Spain)
+    assert mean["texting_left"][1] < 0 and mean["texting_right"][1] < 0

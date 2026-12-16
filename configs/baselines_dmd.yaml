@@ -1,0 +1,32 @@
+# B3 camera-only baseline on DMD (P2-A1; docs/04 section 4, row B3): LSTM over the 16 vision
+# features. Run: uv run python scripts/train_b3_dmd.py
+#
+# Evaluation: leave-one-driver-out over the 3 downloaded DMD subjects (`lodo.dmd` in
+# data/processed/splits_both.json), so each fold trains on ONE driver, validates on one and tests
+# on one. Treat the numbers as a first look, not as a camera result to quote on its own.
+# Classes: DMD has no `aggressive` (contract 5.1). Window rule: contract defaults.
+#
+# STATUS: settings and candidates fixed on 2026-12-15 before any run. Selection is nested per
+# fold exactly as in the B2 study (configs/baselines_uah.yaml, `b2_tuning`).
+seed_list: [0, 1, 2]
+classes: [normal, drowsy, distracted]
+data:
+  dirs: [dmd]
+  splits: splits_both.json
+  lodo_dataset: dmd
+
+b3:                                  # same network and settings as B2, vision stream
+  hidden: 64
+  layers: 1
+  dropout: 0.1
+  epochs: 60                         # upper bound. One driver gives about 1/10 of the batches of
+  patience: 10                       # a UAH epoch, so both limits are higher than for B2
+  batch_size: 64
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+
+candidates:
+  base: {}
+  drop3: {dropout: 0.3}
+  small: {hidden: 32, dropout: 0.3}
+  slow: {lr: 3.0e-4}

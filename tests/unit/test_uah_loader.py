@@ -2,13 +2,15 @@
 
 The tree is modelled on the REAL download, which was inspected on 2026-11-18 (docs/PROGRESS.md):
 folder names with a digit after the behaviour (NORMAL1), a 12-column RAW_GPS, lane-detector state
-codes 1 and 2 = detected and 0, -1, -9 = not detected, and a yaw column that is phone attitude
-(it barely moves), not a heading. The values are synthetic, so these tests prove the conversion
-maths and the loud failures, not the real file contents.
+codes 1 and 2 = detected and 0, -1, -9 = not detected, and roll / pitch / yaw in radians (checked
+2026-12-04; the yaw column turns with the car at only about half the GPS rate, so it is not
+used). The values are synthetic, so these tests prove the conversion maths and the loud
+failures, not the real file contents.
 
 Every synthetic route lasts 60 s (raw timestamps start at 1000 s to test the t0 shift):
 - accelerometer at 10 Hz, in G: braking of 0.3 G on Z for 20 <= t < 23 s, lateral 0.2 G on Y
-  for 30 <= t < 32 s, vertical X = 0; roll 2 deg, pitch -1.5 deg, yaw constant 0.3 deg
+  for 30 <= t < 32 s, vertical X = 0; roll 2 deg, pitch -1.5 deg, yaw constant 0.3 deg, all
+  written in radians as in the real files
 - GPS (12 columns) at 1 Hz at t = 0.5, 1.5, ...: 90 km/h before 40 s, 30 km/h after; course
   constant
 - lane detection at 20 Hz: offset 0.3 sin(2 pi t / 10) m, detector state 2; state 0 (offset
@@ -55,7 +57,7 @@ def _acc_table(n_cols: int = 11) -> np.ndarray:
     az = np.where((t >= 20) & (t < 23), -0.3, 0.0)
     cols = [
         T0 + t, np.ones_like(t), ax, ay, az, ax, ay, az,
-        np.full_like(t, 2.0), np.full_like(t, -1.5), np.full_like(t, 0.3),
+        *(np.full_like(t, np.radians(deg)) for deg in (2.0, -1.5, 0.3)),
     ]  # fmt: skip
     return np.column_stack(cols[:n_cols])
 
@@ -212,19 +214,40 @@ def test_speed_kmh_to_mps_and_held_causally(aggressive: U.UAHTrip) -> None:
     assert (_rows(f, 0.5, 59.9)["m_gps_valid"] == 1).all()
 
 
-def test_yaw_column_is_phone_attitude_so_yaw_rate_is_not_taken_from_it(
-    aggressive: U.UAHTrip,
-) -> None:
-    """Real UAH: the yaw column spans ~3 deg per trip, so its derivative is noise, not a turn
-    rate. yaw_rate is NaN (declared); the turn information is heading_rate from the GPS course."""
+def test_yaw_rate_is_not_taken_from_the_yaw_column(aggressive: U.UAHTrip) -> None:
+    """Real UAH: the yaw column turns with the car at only about half the GPS turn rate, with a
+    route-dependent factor, so its derivative would be mis-scaled. yaw_rate is NaN (declared);
+    the turn information is heading_rate from the GPS course."""
     assert aggressive.frame["m_yaw_rate"].isna().all()
     assert "m_yaw_rate" in aggressive.meta[S.META_ALL_NAN_KEY]
     assert "yaw" in json.dumps(aggressive.meta["notes"]).lower()
 
 
-def test_roll_and_pitch_come_from_the_file(aggressive: U.UAHTrip) -> None:
-    assert aggressive.frame["m_roll"].to_numpy() == pytest.approx(2.0, abs=1e-5)
-    assert aggressive.frame["m_pitch"].to_numpy() == pytest.approx(-1.5, abs=1e-5)
+def test_roll_and_pitch_come_from_the_file_converted_from_radians(aggressive: U.UAHTrip) -> None:
+    assert aggressive.frame["m_roll"].to_numpy() == pytest.approx(2.0, abs=1e-3)
+    assert aggressive.frame["m_pitch"].to_numpy() == pytest.approx(-1.5, abs=1e-3)
+    assert aggressive.meta["conversion"]["attitude"]["unit"] == "rad"
+
+
+def test_attitude_beyond_two_pi_is_not_radians(tmp_path: Path, cfg: dict, label_map: dict) -> None:
+    folder = make_route(tmp_path, "20151111134545-16km-D1-AGGRESSIVE-SECONDARY")
+    table = _acc_table()
+    table[:, 8] = 2.0 * 57.3  # roll written in degrees, config says radians
+    _save(folder / "RAW_ACCELEROMETERS.txt", table)
+    with pytest.raises(U.UAHFormatError, match="beyond 2 pi"):
+        U.convert_route(folder, "uah_d01_20151111_02", cfg, label_map)
+
+
+def test_attitude_in_degrees_is_passed_through(tree: Path, cfg: dict, label_map: dict) -> None:
+    folder = next(tree.rglob("20151111134545*"))
+    _save(folder / "RAW_ACCELEROMETERS.txt", np.column_stack([_acc_table()[:, :8],
+          *(np.full(len(_acc_table()), d) for d in (2.0, -1.5, 0.3))]))  # fmt: skip
+    deg_cfg = {**cfg, "attitude": {**cfg["attitude"], "unit": "deg"}}
+    trip = U.convert_route(folder, "uah_d01_20151111_02", deg_cfg, label_map)
+    assert trip.frame["m_roll"].to_numpy() == pytest.approx(2.0, abs=1e-5)
+    bad_cfg = {**cfg, "attitude": {**cfg["attitude"], "unit": "grad"}}
+    with pytest.raises(U.UAHFormatError, match="attitude.unit"):
+        U.convert_route(folder, "uah_d01_20151111_02", bad_cfg, label_map)
 
 
 def test_axis_signs_are_configurable(tree: Path, cfg: dict, label_map: dict) -> None:
@@ -525,7 +548,7 @@ def test_config_matches_the_checked_real_format(cfg: dict) -> None:
     assert cfg["files"]["acc"]["n_cols"] == 11 and cfg["files"]["gps"]["n_cols"] == 12
     assert cfg["files"]["lane"]["n_cols"] == 5 and cfg["files"]["inertial"]["n_cols"] == 6
     assert cfg["lane"]["valid_states"] == [1, 2]
-    assert cfg["attitude"]["yaw_source"] == "none"
+    assert cfg["attitude"]["yaw_source"] == "none" and cfg["attitude"]["unit"] == "rad"
 
 
 def test_an_exact_copy_of_the_final_block_is_removed_and_counted(

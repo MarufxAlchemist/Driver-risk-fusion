@@ -12,7 +12,10 @@ fractions_per_dataset: {}      # e.g. own: {train: 0.5, val: 0.25, test: 0.25}
 
 # Leave-one-driver-out folds with nested validation (F16): 1 test, 1 rotating validation driver,
 # rest training. UAH per 04 section 2 ("few drivers"). Needs at least 3 drivers per dataset.
-lodo_datasets: [uah]
+# DMD added 2026-12-15 (for B3): only 3 subjects are downloaded, so one 70/15/15 holdout would be
+# 1 / 1 / 1 driver; the folds use every driver as the test driver once. Go back to the holdout of
+# 04 section 2 when enough subjects are there.
+lodo_datasets: [uah, dmd]
 
 # Within-driver personalization split (04 section 2.2).
 personalization:

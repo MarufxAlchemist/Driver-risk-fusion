@@ -88,6 +88,14 @@ CHECKED_ON_REAL_FILES = {
     "eyes_state/open", "eyes_state/close", "eyes_state/opening", "eyes_state/closing",
     "eyes_state/undefined", "blinks/blinking", "yawning/Yawning with hand",
     "yawning/Yawning without hand",
+    # 2026-12-15, the same people, distraction sessions s1-s3:
+    *(f"driver_actions/{a}" for a in (
+        "safe_drive", "texting_right", "texting_left", "phonecall_right", "phonecall_left",
+        "radio", "drinking", "reach_side", "reach_backseat", "hair_and_makeup",
+        "talking_to_passenger", "change_gear", "unclassified")),
+    "gaze_on_road/looking_road", "gaze_on_road/not_looking_road", "hand_on_gear/hand_on_gear",
+    *(f"hands_using_wheel/{h}" for h in ("both", "only_left", "only_right", "none")),
+    "talking/talking",
 }  # fmt: skip
 
 
@@ -98,7 +106,7 @@ def test_shipped_map_is_a_proposal_and_only_the_checked_labels_are_verified() ->
     lm = D.load_label_map(path)
     assert lm.labels, "the proposal lists labels"
     verified = {n for n, r in lm.labels.items() if r.status == D.VERIFIED}
-    assert verified == CHECKED_ON_REAL_FILES  # the distraction/gaze names are still from memory
+    assert verified == CHECKED_ON_REAL_FILES
     assert all(r.cls in (None, *S.CLASSES) for r in lm.labels.values())
     assert all(r.cls != "aggressive" for r in lm.labels.values())  # DMD has no vehicle motion
     assert all(r.event in (None, *S.EVENT_TYPES) for r in lm.labels.values())

@@ -1,0 +1,71 @@
+# Motion-only baselines on UAH-DriveSet (P2-B1; docs/04 sections 2 and 4, rows B1 and B2).
+# Run: uv run python scripts/train_baselines_uah.py --model b1|b2
+#
+# Evaluation: leave-one-driver-out folds with nested validation from the split record
+# (`lodo.uah` in data/processed/uah_splits.json, made by scripts/make_splits.py; fix F16).
+# Window rule: contract defaults (50 steps = 5 s, stride 10 = 1 s). UAH labels are trip-level, so
+# every window of a trip carries the trip's behaviour; trip accuracy (majority vote) is reported
+# beside window macro-F1.
+#
+# STATUS: first settings, chosen before seeing any result; not tuned. Changes after the first
+# results must be logged in docs/PROGRESS.md with the reason.
+seed_list: [0, 1, 2]                 # docs/04 rule 4: three seeds
+classes: [normal, aggressive, drowsy]  # UAH has no `distracted` (contract 5.1)
+data:
+  dirs: [uah]                        # processed dataset folders under data/processed/
+  splits: uah_splits.json            # split record under data/processed/
+  lodo_dataset: uah
+
+b1:                                  # rule thresholds (models/baselines.py), fitted on train drivers
+  n_grid: 25                         # quantiles 2%..98% per feature -> 25 x 25 threshold pairs
+
+ae:                                  # Stage 1 LSTM autoencoder (P2-B2; models/lstm_autoencoder.py)
+  hidden: 32                         # run: uv run python scripts/train_lstm_ae_uah.py
+  latent: 16                         # bottleneck: below the 14 x 50 inputs of a window
+  epochs: 100                        # upper bound; epoch chosen by NORMAL-window loss on val.
+                                     # Was 30 in the first run (2026-12-04): all 18 runs hit
+                                     # that cap, so it, not validation, chose the epoch
+  patience: 5
+  batch_size: 256
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+
+b2:                                  # sensor-only LSTM (models/baselines.py SensorLSTM)
+  hidden: 64
+  layers: 1
+  dropout: 0.1
+  epochs: 20                         # upper bound; the epoch is chosen on the validation driver
+  patience: 4                        # stop after this many epochs without a better val macro-F1
+  batch_size: 128
+  lr: 1.0e-3                         # docs/04 section 6 default for feature models
+  weight_decay: 1.0e-2
+
+# B2 regularization study (2026-12-07). Fixed before any run. Each entry overrides `b2`.
+# Selection is nested per fold: every candidate x seed is trained, the fold's VALIDATION driver
+# picks the candidate (mean over seeds of the best val macro-F1, ties -> earlier entry), and only
+# the chosen candidate is scored on the fold's test driver (scripts/tune_b2_uah.py).
+# Why: B2 picked epoch 0-1 in 8 of 18 trainings, i.e. it overfits the training drivers at once.
+b2_tuning:
+  candidates:
+    base: {}                                   # the B2 settings above, unchanged
+    aug:                                       # data/augment.py, motion operations only
+      augment: {jitter_sigma: 0.05, scale_range: [0.9, 1.1], rotation_deg: 5.0}
+    drop3: {dropout: 0.3}
+    small: {hidden: 32, dropout: 0.3}
+    aug_reg:
+      augment: {jitter_sigma: 0.05, scale_range: [0.9, 1.1], rotation_deg: 5.0}
+      dropout: 0.3
+      weight_decay: 5.0e-2
+    slow: {lr: 3.0e-4}
+
+# B2 context study (2026-12-15). Fixed before any run. Why: B2 reaches 0.66 macro-F1 per 5 s
+# window but 0.89 accuracy when a whole trip votes, so more past context should help.
+# Candidates are [window_s, smooth_s] (training/context.py); none uses more than 60 s of the past.
+# The network and its training are `b2` unchanged. The fold's VALIDATION driver chooses; the test
+# driver is scored with the chosen candidate and with the reference [5, 1], which is B2 itself, at
+# the same decision times (from 60 s into each trip). Run: scripts/tune_b2_context_uah.py
+# This does not change the 5 s window of the data contract.
+b2_context:
+  history_s: 60
+  reference: [5, 1]
+  candidates: [[5, 1], [5, 10], [5, 25], [5, 55], [15, 1], [15, 15], [15, 45], [30, 1], [30, 30]]

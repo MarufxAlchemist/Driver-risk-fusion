@@ -16,10 +16,13 @@ Conversion (contract 4.4):
   each with a configurable sign. The data is vehicle-aligned, so the phone alignment estimation
   of `features.motion` is NOT run (`motion.vehicle_frame_alignment`).
 * GPS speed km/h -> m/s; speed and heading rate are held from the latest fix (assumption A19).
-* yaw_rate: the real file's yaw column is the PHONE ATTITUDE (it moves about 3 deg per trip),
-  not a heading, so it is NOT differentiated: yaw_rate is NaN (declared), and the turn rate is
-  `heading_rate` from the GPS course. `attitude.yaw_source: file` switches the old rule back on
-  for a dataset whose yaw column is a heading. Roll and pitch come from the file.
+* roll / pitch / yaw are in radians in the real files (`attitude.unit: rad`) and are converted to
+  degrees; a "rad" value beyond 2 pi stops the loader.
+* yaw_rate: the real yaw column turns the same way as the car but at only about half the GPS turn
+  rate, with a route-dependent factor (checked 2026-12-04, configs/uah.yaml), so it is NOT
+  differentiated: yaw_rate is NaN (declared), and the turn rate is `heading_rate` from the GPS
+  course. `attitude.yaw_source: file` switches differentiation on for a dataset whose yaw
+  column is a true heading. Roll and pitch come from the file.
 * lane_offset = lane-detector offset where the detector state is one of `lane.valid_states`
   (real file: 1 and 2 carry offsets; 0, -1 and -9 mean no detection), else NaN (the latest
   sample per step decides); lateral_drift_5s = its rolling std over 5 s.
@@ -60,11 +63,11 @@ _EXTRACTOR = "driverisk.data.uah"
 UNVERIFIED = (
     # Checked on the real download (2026-11-18): folder names, file prefixes, column counts, G
     # units without gravity, Z = longitudinal with + forward, event codes 1 brake / 2 turn /
-    # 3 accel, lane states 1 and 2 = detected, yaw column = phone attitude, GPS in km/h.
+    # 3 accel, lane states 1 and 2 = detected, GPS in km/h. Checked 2026-12-04: roll / pitch /
+    # yaw in radians, GPS course clockwise (compass).
     # Still unchecked:
     "sign of the lateral axis (Y): left positive?",
     "X is vertical (only that it is not longitudinal was shown)",
-    "GPS course in degrees clockwise (compass)",
     "the meaning of inertial event levels 1-3",
     "inertial events logged only above 50 km/h (the paper says so; speeds seen: 34-142 km/h)",
     "timestamps in seconds, shared by all files of a route",
@@ -379,6 +382,32 @@ def _median_rate(t: np.ndarray) -> float | None:
     return round(1.0 / float(np.median(np.diff(t))), 2) if len(t) > 1 else None
 
 
+_ATTITUDE_UNITS = ("rad", "deg")
+
+
+def _attitude_deg(
+    acc: dict[str, np.ndarray], att: dict[str, Any], name: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Roll, pitch, yaw from the accelerometer file, in degrees (`attitude.unit` says the input).
+
+    A "rad" value beyond 2 pi cannot be an angle in radians: the file is not in the configured
+    unit, so this stops instead of converting nonsense.
+    """
+    unit = att.get("unit")
+    if unit not in _ATTITUDE_UNITS:
+        raise UAHFormatError(f"attitude.unit must be one of {_ATTITUDE_UNITS}, got {unit!r}")
+    angles = [np.asarray(acc[k], dtype=np.float64) for k in ("roll", "pitch", "yaw")]
+    if unit == "deg":
+        return angles[0], angles[1], angles[2]
+    largest = max(float(np.nanmax(np.abs(a))) if a.size else 0.0 for a in angles)
+    if largest > 2 * np.pi + 1e-6:
+        raise UAHFormatError(
+            f"{name}: an attitude angle reaches {largest:.2f}, beyond 2 pi: not radians? "
+            "(configs/uah.yaml attitude.unit)"
+        )
+    return np.degrees(angles[0]), np.degrees(angles[1]), np.degrees(angles[2])
+
+
 def convert_route(
     folder: Path, trip_id: str, cfg: dict[str, Any], label_map: dict[str, int]
 ) -> UAHTrip:
@@ -410,18 +439,19 @@ def convert_route(
     t_fix, kmh = t_gps[valid_fix], speed_kmh[valid_fix]
 
     att = cfg["attitude"]
+    roll_deg, pitch_deg, yaw_deg = _attitude_deg(acc, att, acc_path.name)
     result = M.extract_motion_features(
         t_acc, veh, t_fix, kmh * s_cfg["kmh_to_mps"],
         heading_deg=course,
-        yaw_deg=(t_acc, att["yaw_sign"] * acc["yaw"]) if att.get("yaw_source") == "file" else None,
+        yaw_deg=(t_acc, att["yaw_sign"] * yaw_deg) if att.get("yaw_source") == "file" else None,
         lane_offset=(np.array([]), np.array([])),  # filled below with the detector rule
         alignment=M.vehicle_frame_alignment(gravity_included=gravity),
     )  # fmt: skip
     frame = result.frame
     n = len(frame)
     mask_m = frame[S.COL_MASK_M].to_numpy(bool)
-    roll = M.resample_last(t_acc, att["roll_sign"] * acc["roll"], n)
-    pitch = M.resample_last(t_acc, att["pitch_sign"] * acc["pitch"], n)
+    roll = M.resample_last(t_acc, att["roll_sign"] * roll_deg, n)
+    pitch = M.resample_last(t_acc, att["pitch_sign"] * pitch_deg, n)
     frame["m_roll"] = np.where(mask_m, roll, np.nan).astype(np.float32)
     frame["m_pitch"] = np.where(mask_m, pitch, np.nan).astype(np.float32)
 
@@ -477,7 +507,8 @@ def convert_route(
             "checked on the real download on 2026-11-18, see UNVERIFIED for what is still open. "
             "Motion only (no driver camera). Inertial events are logged only above 50 km/h: "
             "outside inertial_events.logged_segments_s their absence means 'not logged'. "
-            "y_cls is the trip-level behaviour. yaw_rate is NaN: the yaw column is phone attitude."
+            "y_cls is the trip-level behaviour. Roll and pitch converted from radians. yaw_rate "
+            "is NaN: the yaw column turns with the car at only about half the GPS turn rate."
         ),
         "timestamps": {
             "acc_rows_dropped_non_increasing": acc_dropped["non_increasing"],

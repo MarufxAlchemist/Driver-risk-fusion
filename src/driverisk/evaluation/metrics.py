@@ -157,6 +157,29 @@ def average_precision(y: np.ndarray, score: np.ndarray) -> float:
     return float(np.sum((recall - recall_prev) * precision))
 
 
+def roc_auc(y: np.ndarray, score: np.ndarray) -> float:
+    """Area under the ROC curve: P(score of a random positive > a random negative), ties 1/2.
+
+    Rank (Mann-Whitney) form, so it equals the trapezoid ROC area. Samples with y not in
+    {0, 1} or a NaN score are skipped. NaN when either class is absent.
+    """
+    y, score = np.asarray(y), np.asarray(score, dtype=np.float64)
+    keep = ((y == 0) | (y == 1)) & ~np.isnan(score)
+    y, score = y[keep].astype(bool), score[keep]
+    n_pos, n_neg = int(y.sum()), int((~y).sum())
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    order = np.argsort(score, kind="mergesort")
+    ranks = np.empty(len(score), dtype=np.float64)
+    sorted_scores = score[order]
+    # average rank (1-based) within each group of tied scores
+    start = np.r_[0, np.flatnonzero(np.diff(sorted_scores)) + 1]
+    end = np.r_[start[1:], len(score)]
+    for s, e in zip(start, end, strict=True):
+        ranks[order[s:e]] = (s + e + 1) / 2.0
+    return float((ranks[y].sum() - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
+
+
 def pr_auc_per_horizon(
     y_risk: np.ndarray, score: np.ndarray, horizons: Sequence[int] = S.HORIZONS_S
 ) -> dict[int, float]:

@@ -4,6 +4,178 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-16): 11 more DMD subjects, B3 re-run on 14 drivers
+
+Branch `feat/a-dmd-more-drivers`. The other 11 DMD distraction subjects were downloaded and extracted (gB/7, gB/9, gB/10, gC/13, gC/14, gE/28, gE/29, gF/23, gZ/33, gZ/36, gZ/37; gE/28 has 2 recordings). Commit `870e7f0+dirty` (the dirty flag is the regenerated data report and manifest split columns; the data itself is git-ignored and the split is pinned by its sha256, as in earlier `+dirty` runs).
+
+**Data.** 40 new sessions ran through MediaPipe and were processed with the existing pipeline (`scripts/process_dmd.py --overwrite`): **52 DMD trips in total, 14 drivers, 0 validator errors**, face found in 85–100% of frames (lowest 85% on d28/s2). DMD now covers 3.57 h (was 0.78 h over 3 drivers). All new sessions are distraction; drowsy still comes only from the original three drivers' `s5` sessions.
+- **Unknown-label check first (as `configs/label_map_dmd.yaml` asks for new subjects): clean.** All 52 annotations parsed with no label outside the map and no malformed actions. The class mapping is still the proposal for the guide; only the label *names* are confirmed on the new subjects now.
+- `splits_both.json` remade from both manifests (`--write-manifests`): **20 drivers, 14 DMD leave-one-driver-out folds**. The UAH split did not change (0 rows). `experiments/data_report.md` regenerated (new sha256 `a4b3b3c12239`).
+- **Holdout decision (Maruf, 2026-12-16): B3 stays leave-one-driver-out.** With 14 subjects the 70/15/15 holdout of `docs/04` §2 is now viable (DMD would be 10/2/2), and `configs/splits.yaml` still carries that note; switching B3 to holdout is left as a **separate decision**, not done here.
+
+**B3 (camera-only LSTM, 16 vision features), leave-one-driver-out, now 14 folds each training on 12 drivers** (was 3 folds training on *one* driver). 4 settings fixed beforehand, the validation driver picks setting and epoch, 3 seeds. ~1.8 h (raw) + ~1.5 h (relative) on the laptop CPU.
+
+| Model (mean over folds, ± std over seeds) | val macro-F1 | test macro-F1 | balanced acc | reference (always distracted) |
+|---|---|---|---|---|
+| B3 raw, **3 drivers** (2026-12-15) | 0.489 | 0.319 ± 0.025 | 0.484 | 0.245 |
+| B3 raw, **14 drivers** | 0.541 | **0.500 ± 0.011** | 0.506 | 0.250 |
+| B3 relative, **14 drivers** | 0.573 | **0.528 ± 0.018** | 0.540 | 0.250 |
+
+- **The extra drivers fixed what the 2026-12-15 note said they would.** B3 rises from 0.319 to 0.500 macro-F1, seed variance halves (±0.011 vs ±0.025), and **every fold now beats the one-class reference** (per-fold test 0.385 for d10 to 0.624 for d06; before, fold 0 was below chance on validation). The per-person/per-camera offset that one training driver could not average out is now averaged over twelve.
+- **Relative features (causal per-trip median subtraction) now help, and validation agrees** (val 0.573 vs 0.541; test 0.528 vs 0.500, higher in 12 of 14 folds). This **reverses** the 2026-12-15 result, where validation preferred raw and the test gain was one driver only. The gain (+0.028 test) is modest and about one seed-std, so: a real but small improvement, not a headline. d05 is noisy under relative (one seed 0.767, two near 0.49).
+- **Phone calls are recognised after all** — the 2026-12-15 doubt is partly overturned. By the action filling each window: texting_right 0.98, texting_left 0.83, phonecall_left 0.75, hair_and_makeup 0.76, drinking 0.74, reach_side 0.74, phonecall_right 0.70. Weakest: talking_to_passenger 0.30 (borderline/cognitive, as flagged) and radio 0.59.
+- **Drowsy is still essentially unlearned (F1 ≈ 0.06–0.10).** It is a coverage limit, not a model failure: drowsy windows exist only for d01/d05/d06, so 11 of the 14 leave-one-out test folds have zero drowsy. The main confusion is normal↔distracted. Camera-only is a usable baseline above the reference now, still **not** a standalone product model.
+- Full tables (per-fold, candidate selection, confusion, per-action recognition): `experiments/baselines/b3_dmd.md`, `experiments/baselines/b3rel_dmd.md`. Six run rows in `experiments/results.csv`.
+
+Still open (unchanged): `docs/03` §3.2 still says the distraction set is not downloaded; the DMD class mapping is a proposal for the guide; the holdout-vs-LODO choice above.
+
+Lint clean; full suite green (471 tests, `pytest -m "not slow"` exit 0; the MediaPipe-model tests stay skipped, this work tree has no model file). No library code or tests changed — this branch is data, configs' outputs and results only.
+
+---
+
+## P2 work log (2026-12-15, later): B2 with more past context (clear gain)
+
+Branch `feat/b-b2-context`. Regularization did not help B2 (entry below), but B2 scores 0.66 per 5 s window and 0.89 when a whole trip votes. So: does more past context help? Nine candidates `w+s` fixed before the run (window of w seconds, class probabilities averaged over the last s seconds), all causal and using at most 60 s of the past. Same network, training, 6 leave-one-driver-out folds and 3 seeds; the validation driver chooses. Every candidate is scored at the same decision times (from 60 s into each trip), so B2 itself is 0.674 here, not 0.660. 56 min on CPU, commit `3706140`.
+
+| Test drivers (mean over folds, ± std over seeds) | macro-F1 | balanced acc | ECE | trip acc |
+|---|---|---|---|---|
+| B2 (`5+1`) | 0.674 ± 0.004 | 0.681 ± 0.004 | 0.095 ± 0.003 | 0.917 ± 0.036 |
+| B2 with chosen context | **0.800 ± 0.009** | 0.801 ± 0.009 | 0.116 ± 0.008 | 0.925 ± 0.029 |
+
+- **+0.126 macro-F1, positive in all 6 folds and all 3 seeds** (+0.06 to +0.22). F1 rises for normal (0.71 -> 0.83), aggressive (0.64 -> 0.74) and drowsy (0.68 -> 0.83).
+- Averaging alone gives most of it: on validation `5+55` (0.824) equals `15+45` (0.824) and `30+30` (0.820). The simplest version is the original B2 with its outputs averaged over 55 s, with no retraining.
+
+Limits, to state wherever this number is used:
+- **UAH labels are per trip**, so the true class never changes inside a trip and averaging can only help. Real drivers change state within a trip; this gain will be smaller there and is untested.
+- It reacts slowly: with 60 s of context a change of style shows up after tens of seconds. It suits a slowly changing driver-state score, **not** sudden events or early warning, which need the 5 s window.
+- Every fold chose a candidate that uses the full 60 s, so the limit, not the data, set the amount of context.
+- Trip accuracy does not change beyond noise, and calibration (ECE) gets slightly worse.
+- The idea came from B2's trip accuracy on the test drivers, so the test drivers were not completely untouched by the design; the choice among candidates used validation only.
+- The 5 s window of the data contract is unchanged.
+
+Tests **471 passed**, lint clean. Full table: `experiments/baselines/b2_context_uah.md`.
+
+---
+
+## P2 work log (2026-12-15): B2 regularization study (no gain)
+
+Branch `feat/b-b2-tuning`. Question: B2 overfits the training drivers (epoch 0-1 in 8 of 18 trainings); do augmentation, dropout, a smaller network, weight decay or a lower learning rate help? Six settings fixed on 2026-12-07 before any run (`configs/baselines_uah.yaml`, `b2_tuning`). In each of the 6 folds the validation driver chooses the setting; only the chosen one is scored on the test driver (108 trainings, 96 min on the laptop CPU, commit `de36961`).
+
+| | test macro-F1 | trip accuracy |
+|---|---|---|
+| B2 as first run (2026-12-04) | 0.660 ± 0.003 | 0.894 ± 0.036 |
+| B2, setting chosen per fold | 0.657 ± 0.004 | 0.905 ± 0.041 |
+
+- **No improvement.** The six settings lie within 0.005 of each other on validation (means 0.667-0.672), the unchanged one is the highest, and the choice differs from fold to fold (`base` 2x, `aug_reg` 2x, `slow` 2x). The trip-accuracy difference is below one standard deviation.
+- So regularization is not what limits B2. The original B2 settings stay the reference baseline (0.660).
+- The study was interrupted twice on 2026-12-07 without a result file (fold 0 had finished; this run gave the same numbers for it). The script now saves every finished training and fold and resumes (`scripts/tune_b2_uah.py`); model weights are deleted after each fold.
+
+Tests **461 passed**, lint clean. Full table: `experiments/baselines/b2_tuned_uah.md`.
+
+---
+
+## P1/P2 work log (2026-12-15): DMD distraction data, B3 camera-only on DMD (P2-A1)
+
+Branches `feat/a-dmd-distraction`, `feat/a-b3-camera`.
+
+**Data.** The DMD distraction files of the same three people (gA/1, gA/5, gB/6; sessions s1, s2, s3) were extracted and processed: 9 new trips, 12 DMD trips in total, 0 validator errors, face found in 95.9-100% of frames. DMD now has `normal` (from `safe_drive`) and `distracted`. Still only 3 drivers. The trip numbers of the drowsiness sessions moved from `_01` to `_02` (session order within a day). `experiments/data_report.md` regenerated; the UAH rows did not change.
+
+**Checks on the real files.**
+- Label names: all labels are in the map. Six were missing and were added as ignored (`hands_using_wheel/*`, `hand_on_gear`, `talking`). `standstill_or_waiting` was never seen. The class mapping itself is **still a proposal for the guide**.
+- Timing: annotation frames run over the face video (same frame count, within 1). Head movement against `not_looking_road` agrees best at 0.1 s in the sessions with enough off-road gaze, so no frame shift is applied.
+- **Head-pose signs confirmed** (open since P1): relative to safe driving, yaw is -16 deg when texting left, +16 deg texting right and +42 deg towards the passenger; pitch falls in both texting cases. So yaw + = driver's right and pitch + = up, as contract 4.1 says. Now a real-data test.
+
+**B3.** The B2 network on the 16 vision features, leave-one-driver-out over 3 drivers (**each fold trains on one driver**), 4 settings fixed beforehand, the validation driver picks setting and epoch, 3 seeds.
+
+| Model (mean over folds, ± std over seeds) | val macro-F1 | test macro-F1 | balanced acc |
+|---|---|---|---|
+| always `distracted` (reference) | | 0.245 | 0.333 |
+| B3, raw features | 0.489 | 0.319 ± 0.025 | 0.484 ± 0.014 |
+| B3, relative features | 0.471 | 0.417 ± 0.049 | 0.536 ± 0.035 |
+
+- **B3 is weak and not a usable camera model.** In fold 0 its validation score is 0.03-0.12, below the one-class reference: features carry a per-person, per-camera offset (median head pitch while looking at the road: +9 to +18 deg for d01 and d05, about -1 to -3 deg for d06), and one training driver teaches the model that offset.
+- The second run subtracts each trip's running median so far (`data/relative.py`; causal, no labels). It was added **after** the first run's results were seen. Test macro-F1 rises by 0.10, but nearly all of it is driver d06 (0.41 -> 0.68); d05 falls (0.33 -> 0.29), and **validation does not prefer it** (0.471 vs 0.489). So this is not claimed as an improvement; it is a hypothesis to test again with more drivers.
+- Phone calls (about a quarter of the labelled windows) hardly move the head or eyes. Face features alone may not be enough for them.
+- `drowsy` has only 67 labelled windows, all from session s5, which has no `normal` label, so a session effect cannot be excluded.
+- No further tuning was done: with one training driver per fold it would fit noise. **More DMD subjects are what this needs**; they also allow the 70/15/15 split of `04` section 2.
+
+**Needs Maruf's decision** (not changed): `docs/03` section 3.2 still says the distraction set is not downloaded and lists no distraction labels; `docs/04` section 2 gives DMD a 70/15/15 split, while `configs/splits.yaml` now adds leave-one-driver-out folds for DMD until there are more subjects.
+
+Tests **465 passed**, 3 skipped (they need the downloaded MediaPipe model file, which this work tree does not have), lint clean.
+
+---
+
+## P2 work log (2026-12-04, later): Stage 1 LSTM autoencoder on UAH (P2-B2)
+
+Branch `feat/b-lstm-ae`. `models/lstm_autoencoder.py` (LSTM encoder -> 16-d latent -> LSTM decoder over the 14 motion features, 16k params); `training/autoencoder.py`; `scripts/train_lstm_ae_uah.py`; `metrics.roc_auc` (tested against a brute-force pair count, ties included). Same 6 leave-one-driver-out folds and 3 seeds as B1/B2. **Trained on the training drivers' normal windows only; epoch chosen by the validation driver's normal-window loss, so no abnormal label is used anywhere before the test.** Score = window reconstruction MSE over available, non-NaN entries.
+
+| Score (test drivers, mean over folds) | normal vs aggressive | normal vs drowsy | normal vs either |
+|---|---|---|---|
+| AE error, epoch cap 100 (final) | 0.724 ± 0.002 | 0.563 ± 0.001 | 0.634 ± 0.001 |
+| AE error, epoch cap 30 (first run) | 0.729 ± 0.001 | 0.575 ± 0.001 | 0.643 ± 0.000 |
+| reference: largest |acc| in the window (no training) | 0.724 | 0.581 | 0.644 |
+| reference: mean speed variance (no training) | 0.718 | 0.523 | 0.610 |
+
+- **The `07` "done when" is met** (error separates normal from aggressive, AUROC 0.72 on held-out drivers), **but the AE adds nothing over the untrained largest-|acc| score.** On raw UAH motion windows its error mostly tracks how much the signal moves. Reported as a negative result, as protocol rule 8 asks.
+- Drowsy is barely separated (0.56), and for driver d01 the error is *lower* on drowsy than on normal trips (AUROC 0.33): that driver's drowsy trips are smoother. A global "abnormal = high error" rule cannot work for that driver. This is the case personalization (P4: per-driver error baseline, `02` 4.6) is meant for.
+- First run: every training stopped at the epoch cap of 30 (validation loss still falling), so the cap, not validation, chose the epoch. Raised to 100 (commit `f7163f0`, logged in the config). Validation then chose epochs 40-99; fold 0 still ran to 95-99. Longer training lowered every class's error (normal 0.40 -> 0.36) without improving separation. Both runs are kept: `experiments/baselines/ae_uah_cap30.md`, `ae_uah.md`. The final run took 42 min on CPU.
+- Not done: the AE on fused embeddings `z` (`02` 4.4 "run both") needs the fusion model (P3); ablation A6 (AE score as a fusion input) is P3 too. Worth trying before then: per-driver standardized error on each driver's first normal trips (the P4 shrinkage), which directly tests whether d01's inversion is fixable.
+
+Tests **455 passed** (446 + 9), lint clean.
+
+---
+
+## P2 work log (2026-12-04): first baselines on real data, B1 and B2 on UAH
+
+Started on Maruf's "go forward while the datasets download". Branch `feat/b-baselines-uah` (P2-B1). Protocol `docs/04`: leave-one-driver-out with nested validation (6 folds from `uah_splits.json`, test driver i, validation driver i+1), normalization from the training drivers only, B2's epoch chosen on the validation driver, the test driver touched once per fold, 3 seeds. Classes normal / aggressive / drowsy; UAH labels are per trip, so every 5 s window carries its trip's behaviour.
+
+| Model | Window macro-F1 | Balanced acc | Trip acc (majority vote) | Driver spread (std of fold F1) |
+|---|---|---|---|---|
+| B1 rules (2 thresholds) | 0.466 ± 0.000 | 0.490 | 0.581 | 0.070 |
+| B2 sensor-only LSTM (24.7k params) | **0.660 ± 0.003** | 0.668 | **0.894 ± 0.036** | 0.030 |
+
+(± = std over the 3 seeds of the fold-mean; chance macro-F1 is about 0.33.) Full tables, per-class scores, confusion matrices and B1 thresholds: `experiments/baselines/b1_uah.md`, `b2_uah.md`; one row per seed in `experiments/results.csv`.
+
+What the numbers say, and do not say:
+- B2 beats the rules by about 0.19 macro-F1 on every fold. B1 is weakest on aggressive (F1 0.36): a single largest-acceleration threshold of about 1 m/s² separates styles poorly. It fails on driver d06 (trip accuracy 0.20).
+- **B2 picks very early epochs**: epoch 0 or 1 in 8 of the 18 trainings (folds 4 and 5 mostly epoch 0). Validation macro-F1 peaks almost at once, then drifts down while training loss falls: the model fits the training drivers' style fast and that does not transfer. Regularization and augmentation are the obvious next things, tuned on validation only.
+- Trip accuracy (0.89) is the closer analogue of the UAH paper's trip-level task, but the paper's own numbers are **not compared here**; they need checking in R11 first.
+- These are motion-only, UAH-only numbers. They say nothing about fusion or about DMD.
+- The settings were fixed before any result and not tuned (`configs/baselines_uah.yaml` STATUS line).
+
+Logging note: B1 ran from clean commit `adb18ae`. The B2 rows carry `adb18ae+dirty` only because B1 had just written two untracked output files (`experiments/results.csv`, `experiments/baselines/`), which the logger counts as dirty. `git status` showed nothing else, so the B2 code is `adb18ae`. B2 took 12.7 min on the laptop CPU.
+
+Also on this branch: `WindowDataset(drivers=...)` for leave-one-driver-out; a `.gitignore` fix (`models/` also matched the `src/driverisk/models` package, so new model files there were silently ignored; now `/models/`, root only); the expected "Mean of empty slice" warning for all-NaN features silenced in `normalize.py`. Tests **446 passed** (435 + 11), lint clean.
+
+Not done for the P2 gate yet: B3 camera-only on DMD (needs the Distraction data), B4/B5 clip models, B6/B7 concat fusion (need paired own data or the labelled-synthetic F3 pairing), the LSTM-AE (P2-B2), FA/h and lead-time metrics for these baselines.
+
+---
+
+## P1 work log (2026-12-04): data report, human checks, a UAH units finding
+
+**Data report (P1 gate deliverable).** `scripts/data_report.py` (library `data/report.py`) writes `experiments/data_report.md`: datasets, windows per class per dataset/split and per driver, hours per class, certain events, and the classes each dataset cannot teach. Counts use the `WindowDataset` window rule, and a test checks that they equal what the dataset yields on the stub data. Branch `feat/c-data-report`; tests **433 passed** (425 + 8 new), lint clean. On the real data (UAH 40 trips + 3 DMD sessions, `splits_both.json`) the window totals are 21,080 / 5,332 / 4,855 for UAH train / val / test, the same as the 2026-11-18 run. The report holds counts only (no data, no paths), so it is committed.
+
+**Human checks (Maruf, 2026-12-04).**
+- `make webcam`: 884 frames at 29.8 fps, face usable 97%, blinks 12, the 2 s closure seen (EAR 0.07). Maruf says "it is working", but **the yaw / pitch signs are still not confirmed**: the printout does not say which way the head turned, and pitch only moved between -13 and +4 deg.
+- `make serve` + dashboard: the server log shows the page, trip creation (201), the WebSocket stream and the summary request. Maruf reports it working; what the gauge and alert feed looked like was not described.
+
+**Finding: the UAH attitude columns are in radians, not degrees, and "yaw" is a heading.** The yaw column spans -3.12 to +3.13 (±π), and the "3 deg span" noted on 2026-11-18 was that span read as degrees. On D1 AGGRESSIVE-MOTORWAY, `-yaw` follows the GPS course with correlation **0.986** (offset std 18 deg after unwrapping), so yaw is a counter-clockwise heading in radians. Roll (-1.9 to -1.2) and pitch (-0.2 to +0.3) are radians too. Effects today: `m_roll` and `m_pitch` hold radians in columns the contract says are degrees, and `m_yaw_rate` is NaN although a 10 Hz turn rate is available. The fix (convert to degrees, `yaw_source: file`) contradicts `docs/03` section 3.1 row "Raw accelerometer rate" and the section 4.4 yaw-rate row, so it waits for Maruf's approval (CONTRIBUTING 0, rule 4). The UAH readme does not describe RAW_ACCELEROMETERS, so the unit comes from the values alone.
+
+**Approved by Maruf the same day; fixed on `fix/b-uah-attitude-radians`, with one change of plan.** Checks over all 40 routes (one-off scripts, not in the repo):
+
+| Check | Result | Consequence |
+|---|---|---|
+| Attitude unit | yaw spans ±π on 17 routes; roll -1.56 ± 0.01 rad on every route | **radians**: `attitude.unit: rad`, loader converts to deg and stops if a value exceeds 2π |
+| GPS course direction | within 1 deg (median) of the bearing from successive lat/lon fixes, all 40 routes | **clockwise compass: verified** (was UNVERIFIED) |
+| Yaw as a heading | its rate correlates with the GPS turn rate on 39 of 40 routes (median 0.75 while turning; leads by about 1 s), but the slope is only **0.53** (0.2-0.85 per route) | **plan changed:** `yaw_rate` stays NaN. A derivative would put a wrong, route-dependent scale into a deg/s column. `heading_rate` (GPS) remains the turn rate |
+| Lateral axis sign (Y) | against the GPS turn rate: correlation -0.05, slope -0.03 (a lateral axis in m/s² would give about ±1) | **inconclusive, still UNVERIFIED.** The accelerations may be high-pass filtered (sustained cornering removed). Nothing flipped |
+
+After re-processing (`process_uah.py --overwrite`): validator OK on 40 trips; only `m_roll` and `m_pitch` changed (now -89 ± 2 deg and -26..+20 deg); manifests byte-identical, so the split records still match by hash. Contract `docs/03`: section 3.1 accelerometer row and section 4.4 yaw-rate row corrected as approved, plus the 4.4 GPS row now says the course is verified clockwise. Tests: **435 passed** (433 + 2 new: degrees pass-through with a bad unit refused, and a value beyond 2π stops the loader); the roll/pitch test now writes radians and expects degrees, and a real-data check asserts roll reads about -89 deg. Lint clean.
+
+**Still unverified on UAH:** left/right sign of Y, that X is vertical, what event levels 1-3 mean, the video content.
+
+---
+
 ## Decisions taken after the Phase 0 gate review (2026-11-13)
 
 | # | Decision | What changed |
