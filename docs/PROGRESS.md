@@ -4,6 +4,35 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-16): 11 more DMD subjects, B3 re-run on 14 drivers
+
+Branch `feat/a-dmd-more-drivers`. The other 11 DMD distraction subjects were downloaded and extracted (gB/7, gB/9, gB/10, gC/13, gC/14, gE/28, gE/29, gF/23, gZ/33, gZ/36, gZ/37; gE/28 has 2 recordings). Commit `870e7f0+dirty` (the dirty flag is the regenerated data report and manifest split columns; the data itself is git-ignored and the split is pinned by its sha256, as in earlier `+dirty` runs).
+
+**Data.** 40 new sessions ran through MediaPipe and were processed with the existing pipeline (`scripts/process_dmd.py --overwrite`): **52 DMD trips in total, 14 drivers, 0 validator errors**, face found in 85–100% of frames (lowest 85% on d28/s2). DMD now covers 3.57 h (was 0.78 h over 3 drivers). All new sessions are distraction; drowsy still comes only from the original three drivers' `s5` sessions.
+- **Unknown-label check first (as `configs/label_map_dmd.yaml` asks for new subjects): clean.** All 52 annotations parsed with no label outside the map and no malformed actions. The class mapping is still the proposal for the guide; only the label *names* are confirmed on the new subjects now.
+- `splits_both.json` remade from both manifests (`--write-manifests`): **20 drivers, 14 DMD leave-one-driver-out folds**. The UAH split did not change (0 rows). `experiments/data_report.md` regenerated (new sha256 `a4b3b3c12239`).
+- **Holdout decision (Maruf, 2026-12-16): B3 stays leave-one-driver-out.** With 14 subjects the 70/15/15 holdout of `docs/04` §2 is now viable (DMD would be 10/2/2), and `configs/splits.yaml` still carries that note; switching B3 to holdout is left as a **separate decision**, not done here.
+
+**B3 (camera-only LSTM, 16 vision features), leave-one-driver-out, now 14 folds each training on 12 drivers** (was 3 folds training on *one* driver). 4 settings fixed beforehand, the validation driver picks setting and epoch, 3 seeds. ~1.8 h (raw) + ~1.5 h (relative) on the laptop CPU.
+
+| Model (mean over folds, ± std over seeds) | val macro-F1 | test macro-F1 | balanced acc | reference (always distracted) |
+|---|---|---|---|---|
+| B3 raw, **3 drivers** (2026-12-15) | 0.489 | 0.319 ± 0.025 | 0.484 | 0.245 |
+| B3 raw, **14 drivers** | 0.541 | **0.500 ± 0.011** | 0.506 | 0.250 |
+| B3 relative, **14 drivers** | 0.573 | **0.528 ± 0.018** | 0.540 | 0.250 |
+
+- **The extra drivers fixed what the 2026-12-15 note said they would.** B3 rises from 0.319 to 0.500 macro-F1, seed variance halves (±0.011 vs ±0.025), and **every fold now beats the one-class reference** (per-fold test 0.385 for d10 to 0.624 for d06; before, fold 0 was below chance on validation). The per-person/per-camera offset that one training driver could not average out is now averaged over twelve.
+- **Relative features (causal per-trip median subtraction) now help, and validation agrees** (val 0.573 vs 0.541; test 0.528 vs 0.500, higher in 12 of 14 folds). This **reverses** the 2026-12-15 result, where validation preferred raw and the test gain was one driver only. The gain (+0.028 test) is modest and about one seed-std, so: a real but small improvement, not a headline. d05 is noisy under relative (one seed 0.767, two near 0.49).
+- **Phone calls are recognised after all** — the 2026-12-15 doubt is partly overturned. By the action filling each window: texting_right 0.98, texting_left 0.83, phonecall_left 0.75, hair_and_makeup 0.76, drinking 0.74, reach_side 0.74, phonecall_right 0.70. Weakest: talking_to_passenger 0.30 (borderline/cognitive, as flagged) and radio 0.59.
+- **Drowsy is still essentially unlearned (F1 ≈ 0.06–0.10).** It is a coverage limit, not a model failure: drowsy windows exist only for d01/d05/d06, so 11 of the 14 leave-one-out test folds have zero drowsy. The main confusion is normal↔distracted. Camera-only is a usable baseline above the reference now, still **not** a standalone product model.
+- Full tables (per-fold, candidate selection, confusion, per-action recognition): `experiments/baselines/b3_dmd.md`, `experiments/baselines/b3rel_dmd.md`. Six run rows in `experiments/results.csv`.
+
+Still open (unchanged): `docs/03` §3.2 still says the distraction set is not downloaded; the DMD class mapping is a proposal for the guide; the holdout-vs-LODO choice above.
+
+Lint clean; full suite green (471 tests, `pytest -m "not slow"` exit 0; the MediaPipe-model tests stay skipped, this work tree has no model file). No library code or tests changed — this branch is data, configs' outputs and results only.
+
+---
+
 ## P2 work log (2026-12-15, later): B2 with more past context (clear gain)
 
 Branch `feat/b-b2-context`. Regularization did not help B2 (entry below), but B2 scores 0.66 per 5 s window and 0.89 when a whole trip votes. So: does more past context help? Nine candidates `w+s` fixed before the run (window of w seconds, class probabilities averaged over the last s seconds), all causal and using at most 60 s of the past. Same network, training, 6 leave-one-driver-out folds and 3 seeds; the validation driver chooses. Every candidate is scored at the same decision times (from 60 s into each trip), so B2 itself is 0.674 here, not 0.660. 56 min on CPU, commit `3706140`.
