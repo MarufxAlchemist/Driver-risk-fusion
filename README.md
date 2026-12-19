@@ -26,17 +26,17 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P3 Fusion | cross-attention, modality dropout, ablations | ⏳ not started (needs paired data) |
 | P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
 
-Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Owner" is the planned workstream owner (table above):
+Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; everything completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
 
-| Baseline | Data | Owner | Result (macro-F1) | Status |
+| Baseline | Data | Done by | Result (macro-F1) | Status |
 |---|---|---|---|---|
-| B1 rules | UAH | Tanishq (B) | 0.466 | ✅ |
-| B2 sensor-only LSTM | UAH | Tanishq (B) | 0.660 | ✅ |
-| B2 + long past context | UAH | Tanishq (B) | 0.800¹ | ✅ |
-| LSTM-AE (normal-only) | UAH | Tanishq (B) | AUROC — negative result recorded | ✅ |
-| B3 camera-only LSTM | DMD | Anuja (A) | 0.680 raw / **0.706 relative** | ✅ |
-| B4 / B5 video CNN, 3D-CNN | DMD clips | Anuja (A) | — | ⏳ go/no-go pending |
-| B6 / B7 fusion baselines | paired | Maruf (C) | — | ⏳ needs paired camera+IMU data |
+| B1 rules | UAH | Maruf | 0.466 | ✅ |
+| B2 sensor-only LSTM | UAH | Maruf | 0.660 | ✅ |
+| B2 + long past context | UAH | Maruf | 0.800¹ | ✅ |
+| LSTM-AE (normal-only) | UAH | Maruf | AUROC — negative result recorded | ✅ |
+| B3 camera-only LSTM | DMD | Maruf | 0.680 raw / **0.706 relative** | ✅ |
+| B4 / B5 video CNN, 3D-CNN | DMD clips | _to be assigned_ | — | ⏳ go/no-go pending |
+| B6 / B7 fusion baselines | paired | _to be assigned_ | — | ⏳ needs paired camera+IMU data |
 
 ¹ UAH labels are per-trip, which inflates the context gain; see `docs/PROGRESS.md`.
 
