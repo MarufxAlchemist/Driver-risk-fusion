@@ -10,7 +10,39 @@ Project Guide: Mrs. Urmila V. Patil
 | Maruf Nadaf | 4031 | C. Fusion, personalization, forecasting |
 | Gautam Iyengar | 4020 | D. Platform and delivery |
 
-> Status: **Phase 0 (Foundations)** complete, awaiting review. See `docs/PROGRESS.md` and `docs/00_PROJECT_PLAN.md`.
+> Status: **Phase 1 complete (real data + feature code); Phase 2 (baselines) in progress.** `main` holds the last reviewed checkpoint; active work is on `dev`. Full log: `docs/PROGRESS.md`; plan: `docs/00_PROJECT_PLAN.md`.
+
+---
+
+## Progress
+
+Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
+
+| Phase | Scope | Status |
+|---|---|---|
+| P0 Foundations | scaffold, CI, contracts, stub pipeline | ✅ complete (tag `v0.0`) |
+| P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
+| P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
+| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ not started (needs paired data) |
+| P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
+
+Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Owner" is the planned workstream owner (table above):
+
+| Baseline | Data | Owner | Result (macro-F1) | Status |
+|---|---|---|---|---|
+| B1 rules | UAH | Tanishq (B) | 0.466 | ✅ |
+| B2 sensor-only LSTM | UAH | Tanishq (B) | 0.660 | ✅ |
+| B2 + long past context | UAH | Tanishq (B) | 0.800¹ | ✅ |
+| LSTM-AE (normal-only) | UAH | Tanishq (B) | AUROC — negative result recorded | ✅ |
+| B3 camera-only LSTM | DMD | Anuja (A) | 0.680 raw / **0.706 relative** | ✅ |
+| B4 / B5 video CNN, 3D-CNN | DMD clips | Anuja (A) | — | ⏳ go/no-go pending |
+| B6 / B7 fusion baselines | paired | Maruf (C) | — | ⏳ needs paired camera+IMU data |
+
+¹ UAH labels are per-trip, which inflates the context gain; see `docs/PROGRESS.md`.
+
+Current data: UAH-DriveSet 40 routes (loaders validated); DMD 14 drivers / 65 sessions (distraction + drowsiness), MediaPipe features cached, 13/14 drivers have drowsy labels; **own recordings not yet collected** (the blocker for real multi-sensor fusion).
+
+Next: close P2 (3D-CNN go/no-go ADR, holdout-vs-LODO decision), then cross-attention fusion (P3). Detailed roadmap and honest limits in `docs/PROGRESS.md`.
 
 ---
 
@@ -86,7 +118,7 @@ On Windows without `make`, use `.\make.ps1 <target>` (same targets).
 
 ## Datasets
 
-UAH-DriveSet, DMD (Driver Monitoring Dataset) and our own recordings. Data is never committed to git. See `data/README.md` (to be created in P0) for download steps.
+UAH-DriveSet, DMD (Driver Monitoring Dataset) and our own recordings. Data is never committed to git. See `data/README.md` for download steps and current dataset status.
 
 ## License
 
