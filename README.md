@@ -35,10 +35,27 @@ Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see
 | B2 + long past context | UAH | Maruf | 0.800¹ | ✅ |
 | LSTM-AE (normal-only) | UAH | Maruf | AUROC — negative result recorded | ✅ |
 | B3 camera-only LSTM | DMD | Maruf | 0.680 raw / **0.706 relative** | ✅ |
-| B4 / B5 video CNN, 3D-CNN | DMD clips | _to be assigned_ | — | ⏳ go/no-go pending |
+| B4 / B5 video CNN, 3D-CNN | DMD clips | Anuja (A) | — | ⏳ go/no-go pending |
 | B6 / B7 fusion baselines | paired | _to be assigned_ | — | ⏳ needs paired camera+IMU data |
 
 ¹ UAH labels are per-trip, which inflates the context gain; see `docs/PROGRESS.md`.
+
+### Handover — next tasks (assigned 2026-12-20)
+
+Maruf built everything up to this point. Continuing work is split below. **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
+
+**Anuja — Vision (workstream A).** Branch `feat/a-ear-calibration`
+- **Task:** per-driver EAR calibration routine (tasks P1-A2 / P4-A1). `src/driverisk/features/vision.py` already accepts a per-driver `ear_threshold`; write the routine that estimates each driver's own threshold from an enrollment window of their frames (the open-vs-closed EAR separation) and feeds it in.
+- **Why:** the single global threshold (0.15) tops out at eye-closed F1 **0.943** across the 13 DMD drowsiness drivers, held down by two whose eyes differ (gB/7, gE/29). Per-driver thresholds should beat that.
+- **Done when:** eye-closed F1 on the DMD drowsiness drivers beats 0.943, with a unit test; the frozen data contract is unchanged.
+- **Stretch:** B5 (2D-CNN + LSTM) on a DMD clip subset (P2-A2) — note this needs re-downloading DMD face videos (they were trimmed to save disk; only landmark caches remain).
+
+**Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion`
+- **Task:** motion-side degradation simulators (task P3-B1). `src/driverisk/evaluation/robustness.py` already has feature-level noise / mask / shift and notes that the "phone moved" case (rotating the raw IMU axes) must run on raw IMU *before* feature extraction. Add that axis-rotation degradation plus IMU gaps/dropout in the motion path and wire them into `robustness_curve`.
+- **Done when:** degraded UAH trips run end-to-end through the robustness curve with sane outputs, covered by unit tests.
+- **Stretch:** validate the event-detector thresholds in `configs/events.yaml` against UAH behaviours (P1-B3) — aggressive trips should produce more events.
+
+Fusion / personalization / forecasting (workstream C) is currently unassigned; see `docs/07_phase_task_breakdown.md`.
 
 Current data: UAH-DriveSet 40 routes (loaders validated); DMD 14 drivers / 65 sessions (distraction + drowsiness), MediaPipe features cached, 13/14 drivers have drowsy labels; **own recordings not yet collected** (the blocker for real multi-sensor fusion).
 
