@@ -4,6 +4,35 @@ Running log for the solo build (master prompt section 3.1). Newest entries on to
 
 ---
 
+## P2 work log (2026-12-18): DMD drowsiness sessions added, B3 re-run (drowsy now learnable)
+
+Branch `feat/a-dmd-drowsiness`. The DMD drowsiness recordings were downloaded and extracted selectively (RGB face video + annotation JSON only, body/hands/mosaic skipped to save disk). Commit `868a26e+dirty` (the dirty flag is the regenerated data report and manifest split columns; data is git-ignored, the split is pinned by its sha256, as in earlier `+dirty` runs).
+
+**Data.** The new drowsiness sessions ran through MediaPipe with the existing pipeline (`scripts/process_dmd.py --overwrite`): **65 DMD sessions, 14 drivers, 0 validator errors**, face found in 99–100% of frames on the new drowsiness trips. DMD now covers 4.24 h. Combined with UAH: **105 trips, 20 drivers** in `experiments/data_report.md`.
+- **Unknown-label check first (as `configs/label_map_dmd.yaml` asks for new subjects): clean.** All 65 sessions (16 drowsiness) parsed with every label covered by the map and no malformed actions.
+- **Drowsy coverage is the whole point: 13 of 14 DMD drivers now have drowsy (was 3).** Drowsy windows grew train 46→316, val 21→44, and **test 0→122 per seed** — drowsy is now actually in the held-out test folds instead of absent from 11 of them.
+- `splits_both.json` remade from both manifests (`--write-manifests`): **20 drivers, 14 DMD leave-one-driver-out folds** (sha256 `300aa662375b`). UAH split unchanged (0 rows).
+
+**B3 (camera-only LSTM, 16 vision features), leave-one-driver-out, 14 folds each training on 12 drivers.** 4 settings fixed beforehand, the validation driver picks setting and epoch, 3 seeds. No weight tuning and no test-set peeking: the only change from the 2026-12-16 run is the added drowsy coverage.
+
+| Model (mean over folds, ± std over seeds) | val macro-F1 | test macro-F1 | balanced acc | drowsy F1 | reference (always distracted) |
+|---|---|---|---|---|---|
+| B3 raw, 14 drivers (2026-12-16, 3-driver drowsy) | 0.541 | 0.500 ± 0.011 | 0.506 | ≈0.06 | 0.245 |
+| B3 raw, 14 drivers (13-driver drowsy) | — | **0.680 ± 0.001** | 0.720 ± 0.009 | 0.631 | 0.245 |
+| B3 relative, 14 drivers (13-driver drowsy) | — | **0.706 ± 0.003** | 0.736 ± 0.005 | 0.640 | 0.245 |
+
+- **The coverage fix did exactly what the 2026-12-16 note predicted.** Macro-F1 rises 0.500→0.680 (raw) and 0.528→0.706 (relative), driven almost entirely by **drowsy going from essentially unlearned (F1 ≈ 0.06) to F1 ≈ 0.63–0.64** (relative recall 0.715, precision 0.648). This is a coverage effect, not tuning: with drowsy present in the training drivers of every fold the class is now learnable, whereas before 11 of 14 folds had no drowsy to test on.
+- **Relative features still win, and by a clear margin** (test 0.706 vs 0.680, +0.026, >1 seed-std; higher per class on all three). This holds the 2026-12-16 direction. Relative's confusion matrix is cleaner (fewer normal↔distracted swaps).
+- **Per-action recognition (relative):** texting_right 0.95, texting_left 0.85, phonecall_right 0.76, hair_and_makeup 0.75, drinking 0.74, phonecall_left 0.73, reach_side 0.71. Weakest still talking_to_passenger 0.47 (cognitive/borderline) and radio 0.61.
+- **Fold spread is wide** (test 0.42 for d28 to 0.85 for d36), expected with only 12 training drivers per fold. Both raw and relative agree d28 is the hardest held-out driver. Camera-only is a usable baseline well above the one-class reference; it is still **not** a standalone product model.
+- Full tables (per-fold, candidate selection, confusion, per-action): `experiments/baselines/b3_dmd.md`, `experiments/baselines/b3rel_dmd.md`. New run rows in `experiments/results.csv`.
+
+No library code or tests changed — this branch is data, config outputs and results only. (Ruff reports 3 findings + 1 format in `docs/human_tasks/colab_train.ipynb`; these are pre-existing on dev, not from this branch, and left untouched here.)
+
+Still open (unchanged): the DMD class mapping is a proposal for the guide; the holdout-vs-LODO choice (B3 stays LODO per the 2026-12-16 decision).
+
+---
+
 ## P2 work log (2026-12-16): 11 more DMD subjects, B3 re-run on 14 drivers
 
 Branch `feat/a-dmd-more-drivers`. The other 11 DMD distraction subjects were downloaded and extracted (gB/7, gB/9, gB/10, gC/13, gC/14, gE/28, gE/29, gF/23, gZ/33, gZ/36, gZ/37; gE/28 has 2 recordings). Commit `870e7f0+dirty` (the dirty flag is the regenerated data report and manifest split columns; the data itself is git-ignored and the split is pinned by its sha256, as in earlier `+dirty` runs).
