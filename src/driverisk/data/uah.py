@@ -45,6 +45,11 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from driverisk.evaluation.degrade_motion import (
+    rotate_imu_axes,
+    add_imu_noise,
+    drop_imu_samples,
+)
 
 from driverisk.data import schema as S
 from driverisk.data.uah_inspect import FILE_PREFIXES, FOLDER_RE
@@ -274,34 +279,130 @@ def _load(
 
 
 # --- conversion -----------------------------------------------------------------------------
+def _degrade_acceleration(
+    acc: dict[str, np.ndarray],
+    cfg: dict[str, Any],
+    degradation: dict[str, Any] | None,
+) -> dict[str, np.ndarray]:
+    """Apply optional degradation to raw UAH accelerometer axes.
+
+    The original acceleration dictionary and arrays are never modified.
+    """
+    if degradation is None or not degradation:
+        return acc
+
+    allowed = {
+        "rotation_deg",
+        "rotation_start",
+        "snr_db",
+        "drop_fraction",
+        "drop_contiguous",
+        "seed",
+   }
+    unknown = set(degradation) - allowed
+    if unknown:
+        raise ValueError(f"Unknown IMU degradation options: {sorted(unknown)}")
+
+    a_cfg = cfg["acceleration"]
+    suffix = a_cfg["source"]
+
+    if suffix not in ("raw", "kf"):
+        raise ValueError(f"Unsupported acceleration source: {suffix!r}")
+
+    original = np.column_stack(
+        [acc[f"a{axis}_{suffix}"] for axis in "xyz"]
+    )
+
+    degraded = original.copy()
+    seed = int(degradation.get("seed", 0))
+
+    if "rotation_deg" in degradation:
+        rotation_start = int(degradation.get("rotation_start", 0))
+
+        degraded, _ = rotate_imu_axes(
+            degraded,
+            start=rotation_start,
+            rotation_deg=tuple(degradation["rotation_deg"]),
+            )
+
+    if "snr_db" in degradation:
+        degraded, _ = add_imu_noise(
+            degraded,
+            snr_db=float(degradation["snr_db"]),
+            seed=seed,
+        )
+
+    if "drop_fraction" in degradation:
+        degraded, _ = drop_imu_samples(
+            degraded,
+            fraction=float(degradation["drop_fraction"]),
+            seed=seed,
+            contiguous=bool(degradation.get("drop_contiguous", False)),
+        )
+
+    result = dict(acc)
+
+    for index, axis in enumerate("xyz"):
+        result[f"a{axis}_{suffix}"] = degraded[:, index]
+
+    return result
 def _vehicle_acceleration(acc: dict[str, np.ndarray], cfg: dict[str, Any], name: str):
     a_cfg = cfg["acceleration"]
     suffix = {"raw": "raw", "kf": "kf"}.get(a_cfg["source"])
+
     if suffix is None:
-        raise ValueError(f"acceleration.source must be raw or kf, got {a_cfg['source']!r}")
+        raise ValueError(
+            f"acceleration.source must be raw or kf, got {a_cfg['source']!r}"
+        )
+
     g_cols = [acc[f"a{ax}_{s}"] for ax in "xyz" for s in ("raw", "kf")]
-    peak = float(np.max(np.abs(np.stack(g_cols))))
+
+    all_acc = np.stack(g_cols)
+    finite_acc = all_acc[np.isfinite(all_acc)]
+
+    if finite_acc.size == 0:
+        raise UAHFormatError(f"{name}: no finite accelerometer samples")
+
+    peak = float(np.max(np.abs(finite_acc)))
+
     if peak > a_cfg["max_abs_g"]:
         raise UAHFormatError(
             f"{name}: |acceleration| reaches {peak:.2f}, above {a_cfg['max_abs_g']} G: the "
             "values look not in G (contract 4.4 assumes G, UNVERIFIED)"
         )
+
     out = []
+
     for axis in ("long", "lat", "vert"):
         spec = a_cfg["axes"][axis]
+
         if spec["src"] not in ("x", "y", "z") or spec["sign"] not in (1, -1):
-            raise ValueError(f"acceleration.axes.{axis} needs src x/y/z and sign +1/-1: {spec}")
-        out.append(spec["sign"] * acc[f"a{spec['src']}_{suffix}"] * a_cfg["g_to_mps2"])
+            raise ValueError(
+                f"acceleration.axes.{axis} needs src x/y/z and sign +1/-1: {spec}"
+            )
+
+        out.append(
+            spec["sign"] * acc[f"a{spec['src']}_{suffix}"] * a_cfg["g_to_mps2"]
+        )
+
     veh = np.stack(out, axis=1)
     gravity = bool(a_cfg["gravity_in_vertical"])
+
     vert = veh[:, 2] - (M.G_STD if gravity else 0.0)
-    med = float(np.median(vert))
+    finite_vert = vert[np.isfinite(vert)]
+
+    if finite_vert.size == 0:
+        raise UAHFormatError(f"{name}: no finite vertical acceleration samples")
+
+    med = float(np.median(finite_vert))
+
     if abs(med) > 0.5 * M.G_STD:
         raise UAHFormatError(
             f"{name}: median vertical acceleration after gravity handling is {med:.2f} m/s^2; "
             f"gravity_in_vertical={gravity} or the vertical axis/sign in configs/uah.yaml is "
             "wrong for this file (UNVERIFIED)"
         )
+
     return veh, gravity
 
 
@@ -409,7 +510,12 @@ def _attitude_deg(
 
 
 def convert_route(
-    folder: Path, trip_id: str, cfg: dict[str, Any], label_map: dict[str, int]
+    folder: Path,
+    trip_id: str,
+    cfg: dict[str, Any],
+    label_map: dict[str, int],
+    *,
+    degradation: dict[str, Any] | None = None,
 ) -> UAHTrip:
     """Convert one UAH route folder into one contract trip (not written to disk)."""
     route = parse_route_folder(folder)
@@ -425,8 +531,10 @@ def convert_route(
 
     t0 = float(acc["t"][0])
     t_acc, t_gps = acc["t"] - t0, gps["t"] - t0
-    veh, gravity = _vehicle_acceleration(acc, cfg, acc_path.name)
 
+    acc = _degrade_acceleration(acc, cfg, degradation)
+
+    veh, gravity = _vehicle_acceleration(acc, cfg, acc_path.name)
     speed_kmh = gps["speed_kmh"]
     s_cfg = cfg["speed"]
     if speed_kmh.max() > s_cfg["max_kmh"]:
@@ -540,6 +648,7 @@ def convert_route(
             "t0_source_s": t0,
         },  # fmt: skip
         "conversion": {
+            "imu_degradation": degradation,
             "acceleration": cfg["acceleration"],
             "attitude": att,
             "speed_kmh_to_mps": s_cfg["kmh_to_mps"],
@@ -603,6 +712,7 @@ def process_dataset(
     *,
     keep_going: bool = False,
     overwrite: bool = False,
+    degradation: dict[str, Any] | None = None,
 ) -> ProcessResult:
     """Convert every route under `root` into `out_dir` and write `manifest.csv`.
 
@@ -632,15 +742,23 @@ def process_dataset(
                 raise
             result.failures.append((folder, str(exc)))
     ids = assign_trip_ids(routes)
+
     for r in sorted(routes, key=lambda r: ids[r.folder]):
         try:
-            trip = convert_route(r.folder, ids[r.folder], cfg, label_map)
+            trip = convert_route(
+                r.folder,
+                ids[r.folder],
+                cfg,
+                label_map,
+                degradation=degradation,
+            )
         except UAHFormatError as exc:
             if not keep_going:
                 raise
             log.error("%s", exc)
             result.failures.append((r.folder, str(exc)))
             continue
+
         write_trip(trip, out_dir)
         result.trips.append(trip)
     manifest = pd.DataFrame(
