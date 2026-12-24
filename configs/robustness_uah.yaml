@@ -1,0 +1,55 @@
+# A3: Motion-only B2 robustness experiment
+# Train on clean UAH data; evaluate on clean and degraded test data.
+
+experiment:
+  name: A3_motion_robustness
+  model: b2
+
+baseline:
+  config: baselines_uah.yaml
+  dataset: uah
+
+training:
+  seeds: [0, 1, 2]
+
+data:
+  clean_dir: uah
+  splits: uah_splits.json
+  lodo_dataset: uah
+
+missing_steps:
+  fractions: [0.0, 0.1, 0.25, 0.5, 1.0]
+  seed: 0
+
+degradations:
+  noise:
+    directory: uah_noise20
+    snr_db: 20.0
+    seed: 42
+
+  random_sample_loss:
+    directory: uah_drop10
+    fraction: 0.1
+    contiguous: false
+    seed: 42
+
+  contiguous_sample_loss:
+    directory: uah_drop_contiguous10
+    fraction: 0.1
+    contiguous: true
+    seed: 42
+
+  phone_rotation:
+    directory: uah_rot30
+    rotation_deg: [0.0, 0.0, 30.0]
+    rotation_start: 0
+    seed: 0
+
+evaluation:
+  folds: all
+  metric: macro_f1
+
+output:
+  directory: experiments/ablations
+  report: A3.md
+  results: A3_results.csv

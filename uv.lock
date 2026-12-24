@@ -159,6 +159,7 @@ version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "matplotlib" },
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "pandas" },
@@ -185,6 +186,7 @@ vision = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", specifier = ">=5.1.0.95" },
     { name = "pandas", specifier = ">=2.2" },
