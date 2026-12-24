@@ -73,6 +73,7 @@ class SessionInfo:
     # Synchronization offsets read from OpenLABEL metadata
     sync_shifts: dict[str, int] = field(default_factory=dict)
 
+
 @dataclass
 class DmdTrip:
     frame: pd.DataFrame
@@ -104,9 +105,7 @@ def read_camera_sync(annotation: Path) -> dict[str, int]:
         with annotation.open("r", encoding="utf-8") as f:
             doc = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
-        raise DmdSessionError(
-            f"{annotation}: cannot read synchronization metadata: {exc}"
-        ) from exc
+        raise DmdSessionError(f"{annotation}: cannot read synchronization metadata: {exc}") from exc
 
     streams = doc.get("openlabel", {}).get("streams", {})
 
@@ -120,13 +119,13 @@ def read_camera_sync(annotation: Path) -> dict[str, int]:
         shift = sync.get("frame_shift", 0)
 
         if isinstance(shift, bool) or not isinstance(shift, int):
-            raise DmdSessionError(
-                f"{annotation}: invalid frame_shift for {camera}: {shift!r}"
-            )
+            raise DmdSessionError(f"{annotation}: invalid frame_shift for {camera}: {shift!r}")
 
         shifts[camera] = shift
 
     return shifts
+
+
 def find_sessions(root: str | Path) -> list[SessionInfo]:
     """Every annotation file under `root`, paired with the face video of the same session."""
     root = Path(root)
@@ -144,24 +143,22 @@ def find_sessions(root: str | Path) -> list[SessionInfo]:
         hands_video = ann.with_name(f"{m['stem']}_rgb_hands.mp4")
         sync_shifts = read_camera_sync(ann)
         sessions.append(
-        SessionInfo(
-            stem=m["stem"],
-            group=s["group"],
-            subject=int(s["subject"]),
-            session=int(s["session"]),
-            date=f"{s['y']}{s['m']}{s['d']}",
-            annotation=ann,
-            video=video if video.is_file() else None,
-            annotation_type=m["kind"].lower(),
-
-        # Additional camera streams
-            body_video=body_video if body_video.is_file() else None,
-            hands_video=hands_video if hands_video.is_file() else None,
-
-        # Camera synchronization metadata
-            sync_shifts=sync_shifts,
-       )
-    )
+            SessionInfo(
+                stem=m["stem"],
+                group=s["group"],
+                subject=int(s["subject"]),
+                session=int(s["session"]),
+                date=f"{s['y']}{s['m']}{s['d']}",
+                annotation=ann,
+                video=video if video.is_file() else None,
+                annotation_type=m["kind"].lower(),
+                # Additional camera streams
+                body_video=body_video if body_video.is_file() else None,
+                hands_video=hands_video if hands_video.is_file() else None,
+                # Camera synchronization metadata
+                sync_shifts=sync_shifts,
+            )
+        )
     return sorted(sessions, key=lambda x: x.stem)
 
 

@@ -45,14 +45,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from driverisk.evaluation.degrade_motion import (
-    rotate_imu_axes,
-    add_imu_noise,
-    drop_imu_samples,
-)
 
 from driverisk.data import schema as S
 from driverisk.data.uah_inspect import FILE_PREFIXES, FOLDER_RE
+from driverisk.evaluation.degrade_motion import (
+    add_imu_noise,
+    drop_imu_samples,
+    rotate_imu_axes,
+)
 from driverisk.features import motion as M
 from driverisk.utils.config import load_yaml
 from driverisk.utils.paths import configs_dir
@@ -298,7 +298,7 @@ def _degrade_acceleration(
         "drop_fraction",
         "drop_contiguous",
         "seed",
-   }
+    }
     unknown = set(degradation) - allowed
     if unknown:
         raise ValueError(f"Unknown IMU degradation options: {sorted(unknown)}")
@@ -309,9 +309,7 @@ def _degrade_acceleration(
     if suffix not in ("raw", "kf"):
         raise ValueError(f"Unsupported acceleration source: {suffix!r}")
 
-    original = np.column_stack(
-        [acc[f"a{axis}_{suffix}"] for axis in "xyz"]
-    )
+    original = np.column_stack([acc[f"a{axis}_{suffix}"] for axis in "xyz"])
 
     degraded = original.copy()
     seed = int(degradation.get("seed", 0))
@@ -323,7 +321,7 @@ def _degrade_acceleration(
             degraded,
             start=rotation_start,
             rotation_deg=tuple(degradation["rotation_deg"]),
-            )
+        )
 
     if "snr_db" in degradation:
         degraded, _ = add_imu_noise(
@@ -346,14 +344,14 @@ def _degrade_acceleration(
         result[f"a{axis}_{suffix}"] = degraded[:, index]
 
     return result
+
+
 def _vehicle_acceleration(acc: dict[str, np.ndarray], cfg: dict[str, Any], name: str):
     a_cfg = cfg["acceleration"]
     suffix = {"raw": "raw", "kf": "kf"}.get(a_cfg["source"])
 
     if suffix is None:
-        raise ValueError(
-            f"acceleration.source must be raw or kf, got {a_cfg['source']!r}"
-        )
+        raise ValueError(f"acceleration.source must be raw or kf, got {a_cfg['source']!r}")
 
     g_cols = [acc[f"a{ax}_{s}"] for ax in "xyz" for s in ("raw", "kf")]
 
@@ -377,13 +375,9 @@ def _vehicle_acceleration(acc: dict[str, np.ndarray], cfg: dict[str, Any], name:
         spec = a_cfg["axes"][axis]
 
         if spec["src"] not in ("x", "y", "z") or spec["sign"] not in (1, -1):
-            raise ValueError(
-                f"acceleration.axes.{axis} needs src x/y/z and sign +1/-1: {spec}"
-            )
+            raise ValueError(f"acceleration.axes.{axis} needs src x/y/z and sign +1/-1: {spec}")
 
-        out.append(
-            spec["sign"] * acc[f"a{spec['src']}_{suffix}"] * a_cfg["g_to_mps2"]
-        )
+        out.append(spec["sign"] * acc[f"a{spec['src']}_{suffix}"] * a_cfg["g_to_mps2"])
 
     veh = np.stack(out, axis=1)
     gravity = bool(a_cfg["gravity_in_vertical"])

@@ -594,7 +594,9 @@ def test_an_empty_events_file_means_no_events_not_an_error(
     (folder / "EVENTS_INERTIAL.txt").write_text("", encoding="utf-8")
     trip = U.convert_route(folder, "uah_d01_20151111_01", cfg, label_map)
     assert trip.events == [] and trip.meta["events_annotated"] is True
-  # imported; the dataset-level test below covers validation
+
+
+# imported; the dataset-level test below covers validation
 def test_convert_route_applies_mid_trip_rotation(
     tree: Path,
     cfg: dict,
@@ -637,7 +639,6 @@ def test_convert_route_applies_mid_trip_rotation(
         equal_nan=True,
     )
 
-
     # Timestamps and trip length must remain unchanged.
     assert len(degraded.frame) == len(baseline.frame)
 
@@ -647,10 +648,7 @@ def test_convert_route_applies_mid_trip_rotation(
     )
 
     # Confirm degradation metadata.
-    assert (
-        degraded.meta["conversion"]["imu_degradation"]["rotation_start"]
-        == 300
-    )
+    assert degraded.meta["conversion"]["imu_degradation"]["rotation_start"] == 300
 
     # Rotation starts at sample 300 (30 seconds at 10 Hz).
     # Confirm that conversion records the requested degradation.
@@ -660,6 +658,7 @@ def test_convert_route_applies_mid_trip_rotation(
     assert len(degraded.frame) == len(baseline.frame)
     assert np.isfinite(degraded.frame[S.COL_T].to_numpy()).all()
 
+
 def test_convert_route_applies_imu_noise(
     tree: Path,
     cfg: dict,
@@ -667,9 +666,7 @@ def test_convert_route_applies_imu_noise(
 ) -> None:
     folder = next(tree.rglob("20151111134545*"))
 
-    baseline = U.convert_route(
-        folder, "uah_d01_20151111_02", cfg, label_map
-    )
+    baseline = U.convert_route(folder, "uah_d01_20151111_02", cfg, label_map)
 
     noisy = U.convert_route(
         folder,
@@ -697,6 +694,7 @@ def test_convert_route_applies_imu_noise(
 
     assert noisy.meta["conversion"]["imu_degradation"]["snr_db"] == 10.0
 
+
 def test_convert_route_applies_imu_dropout(
     tree: Path,
     cfg: dict,
@@ -704,9 +702,7 @@ def test_convert_route_applies_imu_dropout(
 ) -> None:
     folder = next(tree.rglob("20151111134545*"))
 
-    baseline = U.convert_route(
-        folder, "uah_d01_20151111_02", cfg, label_map
-    )
+    baseline = U.convert_route(folder, "uah_d01_20151111_02", cfg, label_map)
 
     degraded = U.convert_route(
         folder,

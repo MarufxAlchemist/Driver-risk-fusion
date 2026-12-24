@@ -19,9 +19,7 @@ def rotate_imu_axes(
     if acc.ndim != 2 or acc.shape[1] != 3:
         raise ValueError("acc must have shape (N, 3)")
 
-    if isinstance(start, (bool, np.bool_)) or not isinstance(
-        start, (int, np.integer)
-    ):
+    if isinstance(start, (bool, np.bool_)) or not isinstance(start, (int, np.integer)):
         raise ValueError("start must be an integer")
 
     if not 0 <= start <= len(acc):
@@ -44,23 +42,29 @@ def rotate_imu_axes(
 
     ax, ay, az = np.deg2rad(rotation_deg)
 
-    rx = np.array([
-        [1, 0, 0],
-        [0, np.cos(ax), -np.sin(ax)],
-        [0, np.sin(ax), np.cos(ax)],
-    ])
+    rx = np.array(
+        [
+            [1, 0, 0],
+            [0, np.cos(ax), -np.sin(ax)],
+            [0, np.sin(ax), np.cos(ax)],
+        ]
+    )
 
-    ry = np.array([
-        [np.cos(ay), 0, np.sin(ay)],
-        [0, 1, 0],
-        [-np.sin(ay), 0, np.cos(ay)],
-    ])
+    ry = np.array(
+        [
+            [np.cos(ay), 0, np.sin(ay)],
+            [0, 1, 0],
+            [-np.sin(ay), 0, np.cos(ay)],
+        ]
+    )
 
-    rz = np.array([
-        [np.cos(az), -np.sin(az), 0],
-        [np.sin(az), np.cos(az), 0],
-        [0, 0, 1],
-    ])
+    rz = np.array(
+        [
+            [np.cos(az), -np.sin(az), 0],
+            [np.sin(az), np.cos(az), 0],
+            [0, 0, 1],
+        ]
+    )
 
     rotation = rz @ ry @ rx
 
@@ -172,9 +176,7 @@ def drop_imu_samples(
         return acc_out, gyro_out
 
     if contiguous:
-        start = int(
-            np.random.default_rng(seed).integers(0, n - n_drop + 1)
-        )
+        start = int(np.random.default_rng(seed).integers(0, n - n_drop + 1))
         dropped = np.arange(start, start + n_drop)
     else:
         rng = np.random.default_rng(seed)

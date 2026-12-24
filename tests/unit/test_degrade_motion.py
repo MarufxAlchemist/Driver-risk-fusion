@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 
 from driverisk.evaluation.degrade_motion import (
-    rotate_imu_axes,
     add_imu_noise,
     drop_imu_samples,
+    rotate_imu_axes,
 )
 
 
@@ -18,9 +18,7 @@ def test_zero_rotation_preserves_input():
 def test_90_degree_z_rotation():
     acc = np.array([[1.0, 0.0, 0.0]])
 
-    rotated, _ = rotate_imu_axes(
-        acc, rotation_deg=(0, 0, 90)
-    )
+    rotated, _ = rotate_imu_axes(acc, rotation_deg=(0, 0, 90))
 
     np.testing.assert_allclose(
         rotated,
@@ -30,15 +28,15 @@ def test_90_degree_z_rotation():
 
 
 def test_rotation_starts_at_selected_sample():
-    acc = np.array([
-        [1.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-    ])
-
-    rotated, _ = rotate_imu_axes(
-        acc, start=1, rotation_deg=(0, 0, 90)
+    acc = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ]
     )
+
+    rotated, _ = rotate_imu_axes(acc, start=1, rotation_deg=(0, 0, 90))
 
     np.testing.assert_allclose(rotated[0], acc[0])
     np.testing.assert_allclose(
@@ -52,9 +50,7 @@ def test_accelerometer_and_gyroscope_rotate_together():
     acc = np.array([[1.0, 0.0, 0.0]])
     gyro = np.array([[1.0, 0.0, 0.0]])
 
-    acc_out, gyro_out = rotate_imu_axes(
-        acc, gyro, rotation_deg=(0, 0, 90)
-    )
+    acc_out, gyro_out = rotate_imu_axes(acc, gyro, rotation_deg=(0, 0, 90))
 
     np.testing.assert_allclose(acc_out, gyro_out)
 
@@ -119,18 +115,16 @@ def test_noise_changes_acc_and_gyro():
     acc = np.ones((100, 3))
     gyro = np.ones((100, 3))
 
-    acc_out, gyro_out = add_imu_noise(
-        acc, gyro, snr_db=10, seed=42
-    )
+    acc_out, gyro_out = add_imu_noise(acc, gyro, snr_db=10, seed=42)
 
     assert not np.array_equal(acc_out, acc)
     assert not np.array_equal(gyro_out, gyro)
+
+
 def test_random_dropout_preserves_shape():
     acc = np.ones((100, 3))
 
-    dropped, _ = drop_imu_samples(
-        acc, fraction=0.2, seed=42
-    )
+    dropped, _ = drop_imu_samples(acc, fraction=0.2, seed=42)
 
     assert dropped.shape == acc.shape
     assert np.isnan(dropped).any()
@@ -139,9 +133,7 @@ def test_random_dropout_preserves_shape():
 def test_dropout_removes_exact_fraction():
     acc = np.ones((100, 3))
 
-    dropped, _ = drop_imu_samples(
-        acc, fraction=0.2, seed=42
-    )
+    dropped, _ = drop_imu_samples(acc, fraction=0.2, seed=42)
 
     missing = np.isnan(dropped).all(axis=1)
 
@@ -151,9 +143,7 @@ def test_dropout_removes_exact_fraction():
 def test_contiguous_dropout_creates_one_gap():
     acc = np.ones((100, 3))
 
-    dropped, _ = drop_imu_samples(
-        acc, fraction=0.2, seed=42, contiguous=True
-    )
+    dropped, _ = drop_imu_samples(acc, fraction=0.2, seed=42, contiguous=True)
 
     missing = np.isnan(dropped).all(axis=1)
     indices = np.flatnonzero(missing)
@@ -175,9 +165,7 @@ def test_acc_and_gyro_dropout_together():
     acc = np.ones((100, 3))
     gyro = np.ones((100, 3))
 
-    acc_out, gyro_out = drop_imu_samples(
-        acc, gyro, fraction=0.2, seed=42
-    )
+    acc_out, gyro_out = drop_imu_samples(acc, gyro, fraction=0.2, seed=42)
 
     np.testing.assert_array_equal(
         np.isnan(acc_out),

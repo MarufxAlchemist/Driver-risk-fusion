@@ -1,4 +1,4 @@
-﻿"""Inspect real DMD annotation vocabulary and interval validity.
+"""Inspect real DMD annotation vocabulary and interval validity.
 
 This script does not modify annotations or the label map.
 """
@@ -42,20 +42,13 @@ def inspect_dataset(root: Path, label_map_path: Path) -> int:
         parsed = parse_openlabel(doc)
 
         counts = Counter(iv.label for iv in parsed.intervals)
-        unknown = {
-            label: count
-            for label, count in counts.items()
-            if label not in label_map.labels
-        }
+        unknown = {label: count for label, count in counts.items() if label not in label_map.labels}
 
         n_frames = parsed.n_frames_hint
         out_of_range = []
 
         if n_frames is not None:
-            out_of_range = [
-                iv for iv in parsed.intervals
-                if iv.frame_end >= n_frames
-            ]
+            out_of_range = [iv for iv in parsed.intervals if iv.frame_end >= n_frames]
 
         total_labels.update(counts)
         total_unknown.update(unknown)
@@ -106,9 +99,7 @@ def inspect_dataset(root: Path, label_map_path: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Inspect DMD annotation labels and intervals."
-    )
+    parser = argparse.ArgumentParser(description="Inspect DMD annotation labels and intervals.")
     parser.add_argument(
         "--root",
         type=Path,

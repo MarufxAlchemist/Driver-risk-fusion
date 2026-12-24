@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label-map", type=Path, default=None, help="default label_map_uah.yaml")
     p.add_argument("--keep-going", action="store_true", help="skip failing routes, report them")
     p.add_argument("--overwrite", action="store_true", help="replace existing UAH outputs")
-        # Optional raw IMU degradation experiments
+    # Optional raw IMU degradation experiments
     p.add_argument(
         "--rotation-deg",
         nargs=3,

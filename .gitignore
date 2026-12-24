@@ -1,5 +1,6 @@
 # Data, recordings, models and secrets never go in git (CONTRIBUTING section 5)
-data/raw/
+data/*
+!data/README.md
 checkpoints/
 *.pt
 *.pth
