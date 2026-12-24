@@ -23,10 +23,10 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P0 Foundations | scaffold, CI, contracts, stub pipeline | ✅ complete (tag `v0.0`) |
 | P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
 | P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
-| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ not started (needs paired data) |
+| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) ✅ done by Tanishq |
 | P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
 
-Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; everything completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
+Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; every baseline completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
 
 | Baseline | Data | Done by | Result (macro-F1) | Status |
 |---|---|---|---|---|
@@ -42,7 +42,15 @@ Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see
 
 ### Handover — next tasks (assigned 2026-12-20)
 
-Maruf built everything up to this point. Continuing work is split below. **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
+Maruf built everything up to the handover. Continuing work is split below.
+
+| Member | Task | Branch | Status |
+|---|---|---|---|
+| Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ⏳ assigned |
+| Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
+| Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ⏳ assigned |
+
+**Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
 
 **Anuja — Vision (workstream A).** Branch `feat/a-ear-calibration`
 - **Task:** per-driver EAR calibration routine (tasks P1-A2 / P4-A1). `src/driverisk/features/vision.py` already accepts a per-driver `ear_threshold`; write the routine that estimates each driver's own threshold from an enrollment window of their frames (the open-vs-closed EAR separation) and feeds it in.
@@ -50,10 +58,10 @@ Maruf built everything up to this point. Continuing work is split below. **Each 
 - **Done when:** eye-closed F1 on the DMD drowsiness drivers beats 0.943, with a unit test; the frozen data contract is unchanged.
 - **Stretch:** B5 (2D-CNN + LSTM) on a DMD clip subset (P2-A2) — note this needs re-downloading DMD face videos (they were trimmed to save disk; only landmark caches remain).
 
-**Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion`
-- **Task:** motion-side degradation simulators (task P3-B1). `src/driverisk/evaluation/robustness.py` already has feature-level noise / mask / shift and notes that the "phone moved" case (rotating the raw IMU axes) must run on raw IMU *before* feature extraction. Add that axis-rotation degradation plus IMU gaps/dropout in the motion path and wire them into `robustness_curve`.
-- **Done when:** degraded UAH trips run end-to-end through the robustness curve with sane outputs, covered by unit tests.
-- **Stretch:** validate the event-detector thresholds in `configs/events.yaml` against UAH behaviours (P1-B3) — aggressive trips should produce more events.
+**Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion` — ✅ **done, merged 2026-12-24**
+- **Delivered (task P3-B1):** `src/driverisk/evaluation/degrade_motion.py` with IMU axis rotation ("phone moved"), noise, and random or continuous sample loss. They run on the raw accelerometer before feature extraction, through `scripts/process_uah.py` (`--rotation-deg`, `--snr-db`, `--drop-fraction`), are off by default, and are covered by unit tests.
+- **Using it:** always pass a separate `--out` folder for degraded trips. The default output is the clean `data/processed/uah`, which `--overwrite` would replace.
+- **Still open (not assigned):** scoring the models on degraded UAH trips to get the robustness curves (P3-C4, ablation A3), and checking the event thresholds in `configs/events.yaml` against UAH behaviours (P1-B3).
 
 **Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay`
 - **Task:** real-time inference / replay engine (task P3-D1). Build it in the (currently empty) `src/driverisk/inference/` package: take a processed trip parquet, slide the contract's 5-second window along it, run a predictor per window, and emit a stream of alert objects in a **replay mode** that steps through the trip at real-time (or accelerated) speed, as if it were arriving live.
