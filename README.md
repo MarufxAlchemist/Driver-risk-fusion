@@ -55,6 +55,11 @@ Maruf built everything up to this point. Continuing work is split below. **Each 
 - **Done when:** degraded UAH trips run end-to-end through the robustness curve with sane outputs, covered by unit tests.
 - **Stretch:** validate the event-detector thresholds in `configs/events.yaml` against UAH behaviours (P1-B3) — aggressive trips should produce more events.
 
+**Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay`
+- **Task:** real-time inference / replay engine (task P3-D1). Build it in the (currently empty) `src/driverisk/inference/` package: take a processed trip parquet, slide the contract's 5-second window along it, run a predictor per window, and emit a stream of alert objects in a **replay mode** that steps through the trip at real-time (or accelerated) speed, as if it were arriving live.
+- **Reuse, don't reinvent:** the alert objects already exist in `src/driverisk/serving/schemas.py` (`Alert`, `AlertMessage`, `RiskySegment`), and `scripts/mock_server.py` + `dashboard/index.html` already consume them. Make the predictor an interface that loads a trained checkpoint if one is present but falls back to a trivial stub otherwise, so you are **not blocked** on model artifacts (checkpoints live in the git-ignored `models/`). The skeleton is the deliverable, not accuracy.
+- **Done when:** it replays a processed trip end-to-end and produces a stream of contract-valid alert objects (validated against `serving/schemas.py`), with a unit test on a tiny fixture trip.
+
 Fusion / personalization / forecasting (workstream C) is currently unassigned; see `docs/07_phase_task_breakdown.md`.
 
 Current data: UAH-DriveSet 40 routes (loaders validated); DMD 14 drivers / 65 sessions (distraction + drowsiness), MediaPipe features cached, 13/14 drivers have drowsy labels; **own recordings not yet collected** (the blocker for real multi-sensor fusion).
