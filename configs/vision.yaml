@@ -28,3 +28,21 @@ off_road:                    # gaze outside this box counts as off-road
   abs_yaw_deg: 20.0
   pitch_down_deg: 15.0       # looking down (lap, phone) beyond this
   pitch_up_deg: 20.0
+
+# STATUS: PROPOSED VALUES for unsupervised per-driver EAR calibration (P1-A2 / P4-A1).
+# Checked on synthetic profiles; must be validated on the DMD drowsiness enrollment windows
+# once cached landmarks are available on disk.
+ear_calibration:
+  min_samples: 30            # minimum valid finite EAR frames (~1 s at 30 fps) before calibrating
+  n_bins: 128                # histogram bins for the 1D Otsu split
+  min_closed_frac: 0.01      # low cluster must cover at least this share for bimodal mode
+  max_closed_frac: 0.65      # low cluster above this share is unsafe as a normal enrollment
+  min_gap: 0.08              # minimum mean separation (mu_open - mu_closed) for bimodal mode
+  min_ashman_d: 4.0          # minimum Ashman's D separation (rejects weak/open-only splits)
+  max_closed_open_ratio: 0.60  # plausibility cap: med_closed / med_open must not exceed this
+  bimodal_alpha: 0.35        # asymmetric threshold: med_closed + alpha * (med_open - med_closed)
+  min_open_ear: 0.12         # open-eye center must reach this; guards against all-closed windows
+  max_open_iqr: 0.08         # max IQR (q75 - q25) for a reliable unimodal open-eye baseline
+  open_ratio: 0.60           # unimodal open-eyes fallback: threshold = open_ratio * median(EAR)
+  min_threshold: 0.05        # lower physical clamp for a calibrated threshold
+  max_threshold: 0.35        # upper physical clamp for a calibrated threshold

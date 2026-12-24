@@ -306,3 +306,241 @@ def test_extractor_takes_the_image_size() -> None:
     lm[:, :, 1] = 0.5 + (lm[:, :, 1] - 0.5) * (1280 / 720)  # 16:9 camera
     res = V.extract_vision_features(t, lm, mats, image_size=(1280, 720))
     assert col(res, "ear_mean")[5] == pytest.approx(0.30, abs=1e-5)
+
+
+# --- per-driver EAR calibration (P1-A2 / P4-A1) ---------------------------------------------
+def _ear_sequence(
+    n_open: int,
+    n_closed: int,
+    ear_open: float,
+    ear_closed: float,
+    *,
+    std_open: float = 0.02,
+    std_closed: float = 0.015,
+    seed: int = 0,
+    fps: float = 30.0,
+):
+    """Synthetic enrollment landmarks `[F, 478, 3]` with open and closed eyes."""
+    rng = np.random.default_rng(seed)
+    ears = np.concatenate(
+        [
+            np.clip(rng.normal(ear_open, std_open, n_open), 0.01, 0.99),
+            np.clip(rng.normal(ear_closed, std_closed, n_closed), 0.01, 0.99),
+        ]
+    )
+    t = np.arange(len(ears)) / fps
+    lm = np.stack([face(ear_r=float(e), ear_l=float(e)) for e in ears])
+    mats = np.repeat(rot()[None], len(ears), axis=0)
+    return t, lm, mats, ears
+
+
+def test_calibrate_ear_bimodal_weighted() -> None:
+    rng = np.random.default_rng(1)
+    ears = np.concatenate([rng.normal(0.32, 0.02, 450), rng.normal(0.06, 0.015, 50)])
+    cal = V.calibrate_ear_threshold(ears)
+    assert cal.is_calibrated and cal.source == "driver_calibrated"
+    assert cal.method == "bimodal_weighted" and cal.reason == "ok"
+    # Asymmetric placement: 0.06 + 0.35 * (0.32 - 0.06) = 0.151
+    assert cal.threshold == pytest.approx(0.151, abs=0.015)
+    assert cal.threshold_override == cal.threshold
+    assert cal.n_valid == 500
+    assert cal.ear_open == pytest.approx(0.32, abs=0.015)
+    assert cal.ear_closed == pytest.approx(0.06, abs=0.015)
+    assert cal.separation is not None and cal.separation == pytest.approx(0.26, abs=0.02)
+    assert cal.closed_fraction == pytest.approx(0.10, abs=0.02)
+
+
+def test_calibrate_ear_gives_different_thresholds_for_different_drivers() -> None:
+    # Driver A: narrower eyes; Driver B: wider eyes with higher closed EAR (> 0.15 global default)
+    _, lm_a, mats_a, _ = _ear_sequence(270, 30, ear_open=0.20, ear_closed=0.05, seed=10)
+    _, lm_b, mats_b, _ = _ear_sequence(270, 30, ear_open=0.36, ear_closed=0.17, seed=20)
+    cal_a = V.calibrate_driver_ear(lm_a, mats_a)
+    cal_b = V.calibrate_driver_ear(lm_b, mats_b)
+    assert cal_a.is_calibrated and cal_b.is_calibrated
+    assert cal_a.threshold < 0.15 < cal_b.threshold
+    assert cal_b.threshold - cal_a.threshold > 0.10
+
+
+def test_calibrated_threshold_feeds_into_extract_vision_features() -> None:
+    # Driver whose closed eyes sit at 0.17 (above the 0.15 global default) and open eyes at 0.36
+    _, lm_en, mats_en, _ = _ear_sequence(270, 30, ear_open=0.36, ear_closed=0.17, seed=3)
+    cal = V.calibrate_driver_ear(lm_en, mats_en)
+    assert cal.is_calibrated and 0.22 < cal.threshold < 0.31
+
+    # Evaluate on a separate clip with known open (0.36) and closed (0.17) segments
+    t_ev, lm_ev, mats_ev, _ = _ear_sequence(
+        60, 60, ear_open=0.36, ear_closed=0.17, std_open=0.0, std_closed=0.0, seed=4
+    )
+    base = V.extract_vision_features(t_ev, lm_ev, mats_ev)
+    pers = V.extract_vision_features(t_ev, lm_ev, mats_ev, ear_threshold=cal.threshold_override)
+    assert base.meta["ear_threshold_source"] == "global_default"
+    assert (col(base, "eye_closed")[1:] == 0.0).all()  # global 0.15 misses every closure at 0.17
+    assert pers.meta["ear_threshold_source"] == "driver_calibrated"
+    assert pers.meta["ear_threshold"] == pytest.approx(cal.threshold)
+    closed = col(pers, "eye_closed")
+    assert (closed[1:20] == 0.0).all()  # open segment (0.0-2.0 s)
+    assert (closed[21:] == 1.0).all()  # closed segment (2.0-4.0 s)
+
+
+def test_calibrate_ear_open_only_window_uses_open_baseline() -> None:
+    rng = np.random.default_rng(5)
+    ears = rng.normal(0.30, 0.02, 200)
+    cal = V.calibrate_ear_threshold(ears)
+    assert cal.is_calibrated and cal.method == "open_baseline" and cal.reason == "ok"
+    assert cal.threshold == pytest.approx(0.60 * 0.30, abs=0.015)
+    assert cal.ear_closed is None and cal.separation is None
+
+
+def test_calibrate_ear_constant_open_and_constant_closed() -> None:
+    cal_open = V.calibrate_ear_threshold(np.full(60, 0.30))
+    assert cal_open.is_calibrated and cal_open.method == "open_baseline"
+    assert cal_open.threshold == pytest.approx(0.18)
+
+    cal_closed = V.calibrate_ear_threshold(np.full(60, 0.05))
+    assert not cal_closed.is_calibrated and cal_closed.source == "global_default"
+    assert cal_closed.reason == "no_open_eyes"
+    assert cal_closed.threshold == V.load_vision_config()["ear_threshold"]
+    assert cal_closed.threshold_override is None
+
+
+def test_calibrate_ear_handles_invalid_and_insufficient_inputs() -> None:
+    default_thr = V.load_vision_config()["ear_threshold"]
+    # Empty array
+    c_empty = V.calibrate_ear_threshold(np.array([]))
+    assert not c_empty.is_calibrated and c_empty.reason == "insufficient_samples"
+    assert c_empty.n_valid == 0 and c_empty.threshold == default_thr
+
+    # All invalid: NaN, +/-inf, negative, > 1
+    bad = np.array([np.nan, np.inf, -np.inf, -0.2, 1.5] * 20)
+    c_bad = V.calibrate_ear_threshold(bad)
+    assert not c_bad.is_calibrated and c_bad.reason == "insufficient_samples"
+    assert c_bad.n_valid == 0 and c_bad.threshold == default_thr
+
+    # Fewer valid samples than min_samples (even with valid data mixed in)
+    short = np.concatenate([np.full(10, 0.30), np.full(50, np.nan)])
+    c_short = V.calibrate_ear_threshold(short)
+    assert not c_short.is_calibrated and c_short.n_valid == 10
+    assert c_short.reason == "insufficient_samples"
+
+    # Mixed invalid values with enough valid bimodal samples still calibrate cleanly
+    valid = np.concatenate([np.full(40, 0.30), np.full(20, 0.06)])
+    mixed = np.concatenate([valid, bad])
+    c_mixed = V.calibrate_ear_threshold(mixed)
+    assert c_mixed.is_calibrated and c_mixed.method == "bimodal_weighted"
+    # 0.06 + 0.35 * (0.30 - 0.06) = 0.144
+    assert c_mixed.n_valid == 60 and c_mixed.threshold == pytest.approx(0.144)
+
+
+def test_calibrate_ear_fallback_keeps_global_default_meta() -> None:
+    t, lm, mats = frames(10)  # fewer than min_samples=30
+    cal = V.calibrate_driver_ear(lm, mats)
+    assert not cal.is_calibrated and cal.threshold_override is None
+    res = V.extract_vision_features(t, lm, mats, ear_threshold=cal.threshold_override)
+    assert res.meta["ear_threshold_source"] == "global_default"
+    assert res.meta["ear_threshold"] == V.load_vision_config()["ear_threshold"]
+
+
+def test_enrollment_ear_values_skips_missing_and_turned_head_frames() -> None:
+    _, lm, mats, _ = _ear_sequence(
+        40, 20, ear_open=0.30, ear_closed=0.06, std_open=0.0, std_closed=0.0
+    )
+    lm[:5] = np.nan  # missing face
+    mats[5:10] = rot(yaw=60.0)  # head turned beyond eye_max_abs_yaw_deg
+    mats[10:12] = np.nan  # missing matrix: matrix ignored, eyes still readable
+    ears = V.enrollment_ear_values(lm, mats)
+    assert ears.shape == (60,)
+    assert np.isnan(ears[:10]).all()
+    assert np.isfinite(ears[10:]).all()
+    assert ears[10] == pytest.approx(0.30)
+    assert ears[-1] == pytest.approx(0.06)
+
+    # Empty input and bad shapes
+    assert V.enrollment_ear_values(np.empty((0, 478, 3))).size == 0
+    with pytest.raises(ValueError, match="landmarks must have shape"):
+        V.enrollment_ear_values(np.zeros((10, 100, 3)))
+    with pytest.raises(ValueError, match="matrices must have shape"):
+        V.enrollment_ear_values(lm, np.zeros((5, 4, 4)))
+
+
+def test_calibrate_driver_ear_respects_image_aspect_ratio() -> None:
+    _, lm, mats, _ = _ear_sequence(
+        40, 20, ear_open=0.30, ear_closed=0.06, std_open=0.0, std_closed=0.0
+    )
+    lm[:, :, 1] = 0.5 + (lm[:, :, 1] - 0.5) * (1280 / 720)  # 16:9 normalized coords
+    cal = V.calibrate_driver_ear(lm, mats, image_size=(1280, 720))
+    assert cal.is_calibrated and cal.method == "bimodal_weighted"
+    assert cal.ear_open == pytest.approx(0.30, abs=1e-5)
+    assert cal.ear_closed == pytest.approx(0.06, abs=1e-5)
+    assert cal.threshold == pytest.approx(0.144, abs=1e-5)
+
+
+def test_calibrate_ear_clamps_extreme_thresholds() -> None:
+    cfg = V.load_vision_config()
+    hi = cfg["ear_calibration"]["max_threshold"]
+    # Very wide open eyes with closed eyes at 0.30 -> raw 0.30 + 0.35*(0.80 - 0.30) = 0.475 -> hi
+    ears_high = np.concatenate([np.full(50, 0.80), np.full(20, 0.30)])
+    assert V.calibrate_ear_threshold(ears_high, config=cfg).threshold == pytest.approx(hi)
+    # Barely open unimodal eyes at 0.12 -> 0.60 * 0.12 = 0.072 (above lo=0.05)
+    ears_low = np.full(50, 0.12)
+    assert V.calibrate_ear_threshold(ears_low, config=cfg).threshold == pytest.approx(0.072)
+    # Custom tighter lower clamp
+    cfg_tight = {**cfg, "ear_calibration": {**cfg["ear_calibration"], "min_threshold": 0.10}}
+    assert V.calibrate_ear_threshold(ears_low, config=cfg_tight).threshold == pytest.approx(0.10)
+
+
+def test_calibrate_ear_rejects_unreliable_or_open_only_splits() -> None:
+    # Open-only distribution with a small left tail: med0/med1 > 0.60 rejects bimodal,
+    # while tight IQR keeps it as a reliable open_baseline.
+    ears_open_skew = np.concatenate([np.full(150, 0.34), np.full(25, 0.22)])
+    cal_open = V.calibrate_ear_threshold(ears_open_skew)
+    assert cal_open.is_calibrated and cal_open.method == "open_baseline"
+    assert cal_open.reason == "ok" and cal_open.open_iqr is not None and cal_open.open_iqr <= 0.08
+    assert cal_open.threshold == pytest.approx(0.60 * 0.34, abs=0.01)
+
+    # Wide/ambiguous distribution (Ashman's D < 4.0 AND high IQR > max_open_iqr) must fall back
+    # to global_default rather than trusting an unreliable open_baseline median.
+    rng = np.random.default_rng(99)
+    ears_weak = np.concatenate([rng.normal(0.30, 0.05, 300), rng.normal(0.16, 0.04, 60)])
+    cal_weak = V.calibrate_ear_threshold(ears_weak)
+    assert not cal_weak.is_calibrated and cal_weak.source == "global_default"
+    assert cal_weak.method == "global_default" and cal_weak.reason == "ambiguous_distribution"
+    assert cal_weak.threshold == V.load_vision_config()["ear_threshold"]
+    assert cal_weak.open_iqr is not None and cal_weak.open_iqr > 0.08
+
+
+def test_calibrate_ear_drowsy_mixed_enrollment_falls_back_globally() -> None:
+    # Heavily drowsy/mixed enrollment (~38% closed/transition, Ashman's D < 4.0) has wide IQR
+    # and must fall back to global_default (0.15) instead of underestimating open_baseline.
+    rng = np.random.default_rng(77)
+    ears_mixed = np.concatenate(
+        [
+            rng.normal(0.25, 0.04, 150),
+            rng.normal(0.10, 0.04, 100),
+            rng.uniform(0.10, 0.24, 50),
+        ]
+    )
+    cal = V.calibrate_ear_threshold(ears_mixed)
+    assert not cal.is_calibrated and cal.source == "global_default"
+    assert cal.method == "global_default" and cal.reason == "ambiguous_distribution"
+    assert cal.threshold_override is None
+    assert cal.threshold == V.load_vision_config()["ear_threshold"]
+
+
+def test_calibrate_ear_rejects_invalid_config() -> None:
+    cfg = V.load_vision_config()
+    ears = np.full(50, 0.30)
+    for key, bad_val in [
+        ("bimodal_alpha", 0.0),
+        ("bimodal_alpha", 1.0),
+        ("max_closed_open_ratio", 1.2),
+        ("max_open_iqr", 0.0),
+    ]:
+        bad_cfg = {**cfg, "ear_calibration": {**cfg["ear_calibration"], key: bad_val}}
+        with pytest.raises(ValueError):
+            V.calibrate_ear_threshold(ears, config=bad_cfg)
+    bad_bounds = {
+        **cfg,
+        "ear_calibration": {**cfg["ear_calibration"], "min_threshold": 0.30, "max_threshold": 0.10},
+    }
+    with pytest.raises(ValueError, match="min_threshold"):
+        V.calibrate_ear_threshold(ears, config=bad_bounds)
