@@ -48,6 +48,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 |---|---|---|---|
 | Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ⏳ assigned |
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
+| Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ⏳ assigned 2026-12-24 |
 | Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ⏳ assigned |
 
 **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
@@ -61,7 +62,15 @@ Maruf built everything up to the handover. Continuing work is split below.
 **Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion` — ✅ **done, merged 2026-12-24**
 - **Delivered (task P3-B1):** `src/driverisk/evaluation/degrade_motion.py` with IMU axis rotation ("phone moved"), noise, and random or continuous sample loss. They run on the raw accelerometer before feature extraction, through `scripts/process_uah.py` (`--rotation-deg`, `--snr-db`, `--drop-fraction`), are off by default, and are covered by unit tests.
 - **Using it:** always pass a separate `--out` folder for degraded trips. The default output is the clean `data/processed/uah`, which `--overwrite` would replace.
-- **Still open (not assigned):** scoring the models on degraded UAH trips to get the robustness curves (P3-C4, ablation A3), and checking the event thresholds in `configs/events.yaml` against UAH behaviours (P1-B3).
+
+**Tanishq — next task.** Branch `feat/b-robustness-curves`
+- **Task:** robustness curves for the motion-only model, B2 (first part of task P3-C4; method in `docs/04_experiment_protocol.md` section 3.4). Train B2 on clean trips only, then measure how macro-F1 falls as the **test** trips get worse: missing steps, noise, sample loss, and the phone rotating mid-trip.
+- **How:** for missing steps use `robustness_curve` with fractions 0, 0.1, 0.25, 0.5 and 1.0. For the rest, make degraded trips with `scripts/process_uah.py`, each in its own `--out` folder. B2 weights are not saved in the repo, so train and score in the same run, starting from `scripts/train_baselines_uah.py`.
+- **Rules:** choose the noise, loss and rotation levels before running and write them in a config file. Use the same 6 leave-one-driver-out folds and seeds 0, 1, 2. Report every result, including bad ones.
+- **Done when:** `experiments/ablations/A3.md` has a table (mean ± std over seeds) and a plot for each degradation, the clean score matches the existing B2 result (macro-F1 0.660), and new code has unit tests.
+- **Not part of this:** curves for the camera and fusion models. The fusion models do not exist yet, so A3 stays open until they do.
+
+Optional and unassigned: check the event thresholds in `configs/events.yaml` against UAH behaviours (P1-B3).
 
 **Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay`
 - **Task:** real-time inference / replay engine (task P3-D1). Build it in the (currently empty) `src/driverisk/inference/` package: take a processed trip parquet, slide the contract's 5-second window along it, run a predictor per window, and emit a stream of alert objects in a **replay mode** that steps through the trip at real-time (or accelerated) speed, as if it were arriving live.
