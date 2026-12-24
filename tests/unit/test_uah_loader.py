@@ -594,4 +594,140 @@ def test_an_empty_events_file_means_no_events_not_an_error(
     (folder / "EVENTS_INERTIAL.txt").write_text("", encoding="utf-8")
     trip = U.convert_route(folder, "uah_d01_20151111_01", cfg, label_map)
     assert trip.events == [] and trip.meta["events_annotated"] is True
-    assert validate_processed_dir  # imported; the dataset-level test below covers validation
+
+
+# imported; the dataset-level test below covers validation
+def test_convert_route_applies_mid_trip_rotation(
+    tree: Path,
+    cfg: dict,
+    label_map: dict,
+) -> None:
+    folder = next(tree.rglob("20151111134545*"))
+
+    baseline = U.convert_route(
+        folder,
+        "uah_d01_20151111_02",
+        cfg,
+        label_map,
+    )
+
+    degraded = U.convert_route(
+        folder,
+        "uah_d01_20151111_02",
+        cfg,
+        label_map,
+        degradation={
+            "rotation_deg": (0, 0, 90),
+            "rotation_start": 300,
+        },
+    )
+
+    baseline_lat = baseline.frame["m_acc_lat"].to_numpy()
+    degraded_lat = degraded.frame["m_acc_lat"].to_numpy()
+
+    # Rotation must not change acceleration before sample 300.
+    np.testing.assert_allclose(
+        degraded_lat[:300],
+        baseline_lat[:300],
+        equal_nan=True,
+    )
+
+    # Rotation must change lateral acceleration after sample 300.
+    assert not np.allclose(
+        degraded_lat[300:],
+        baseline_lat[300:],
+        equal_nan=True,
+    )
+
+    # Timestamps and trip length must remain unchanged.
+    assert len(degraded.frame) == len(baseline.frame)
+
+    np.testing.assert_array_equal(
+        degraded.frame[S.COL_T].to_numpy(),
+        baseline.frame[S.COL_T].to_numpy(),
+    )
+
+    # Confirm degradation metadata.
+    assert degraded.meta["conversion"]["imu_degradation"]["rotation_start"] == 300
+
+    # Rotation starts at sample 300 (30 seconds at 10 Hz).
+    # Confirm that conversion records the requested degradation.
+    assert degraded.meta["conversion"]["imu_degradation"]["rotation_start"] == 300
+
+    # Confirm that the conversion completed and produced valid trip data.
+    assert len(degraded.frame) == len(baseline.frame)
+    assert np.isfinite(degraded.frame[S.COL_T].to_numpy()).all()
+
+
+def test_convert_route_applies_imu_noise(
+    tree: Path,
+    cfg: dict,
+    label_map: dict,
+) -> None:
+    folder = next(tree.rglob("20151111134545*"))
+
+    baseline = U.convert_route(folder, "uah_d01_20151111_02", cfg, label_map)
+
+    noisy = U.convert_route(
+        folder,
+        "uah_d01_20151111_02",
+        cfg,
+        label_map,
+        degradation={
+            "snr_db": 10.0,
+            "seed": 42,
+        },
+    )
+
+    assert len(noisy.frame) == len(baseline.frame)
+
+    np.testing.assert_array_equal(
+        noisy.frame[S.COL_T].to_numpy(),
+        baseline.frame[S.COL_T].to_numpy(),
+    )
+
+    assert not np.allclose(
+        noisy.frame["m_acc_long"].to_numpy(),
+        baseline.frame["m_acc_long"].to_numpy(),
+        equal_nan=True,
+    )
+
+    assert noisy.meta["conversion"]["imu_degradation"]["snr_db"] == 10.0
+
+
+def test_convert_route_applies_imu_dropout(
+    tree: Path,
+    cfg: dict,
+    label_map: dict,
+) -> None:
+    folder = next(tree.rglob("20151111134545*"))
+
+    baseline = U.convert_route(folder, "uah_d01_20151111_02", cfg, label_map)
+
+    degraded = U.convert_route(
+        folder,
+        "uah_d01_20151111_02",
+        cfg,
+        label_map,
+        degradation={
+            "drop_fraction": 0.25,
+            "seed": 42,
+        },
+    )
+
+    base = baseline.frame
+    changed = degraded.frame
+
+    # Trip structure and timestamps must remain unchanged.
+    assert len(changed) == len(base)
+
+    np.testing.assert_array_equal(
+        changed[S.COL_T].to_numpy(),
+        base[S.COL_T].to_numpy(),
+    )
+
+    # Dropout should affect the extracted acceleration data.
+    assert changed["m_acc_long"].isna().sum() > base["m_acc_long"].isna().sum()
+
+    # Configuration must be recorded.
+    assert degraded.meta["conversion"]["imu_degradation"]["drop_fraction"] == 0.25
