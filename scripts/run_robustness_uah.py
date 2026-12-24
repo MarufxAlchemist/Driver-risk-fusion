@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import argparse
 import csv
 import json
 import logging
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +23,8 @@ from driverisk.utils.paths import data_dir, experiments_dir
 log = logging.getLogger(__name__)
 
 MISSING_FRACTIONS = [0.0, 0.1, 0.25, 0.5, 1.0]
+
+
 def make_predictor(model: torch.nn.Module, classes: list[int]):
     """Create a predictor that returns original class IDs."""
 
@@ -154,28 +154,21 @@ def summarize_results(
         key = (row["condition"], row["fraction"])
         seed = int(row["seed"])
 
-        grouped.setdefault(key, {}).setdefault(seed, []).append(
-            float(row["macro_f1"])
-        )
+        grouped.setdefault(key, {}).setdefault(seed, []).append(float(row["macro_f1"]))
 
     summary = {}
 
     for key, seed_groups in grouped.items():
-        seed_means = [
-            float(np.mean(scores))
-            for scores in seed_groups.values()
-        ]
+        seed_means = [float(np.mean(scores)) for scores in seed_groups.values()]
 
         summary[key] = {
             "mean": float(np.mean(seed_means)),
-            "std": (
-                float(np.std(seed_means, ddof=1))
-                if len(seed_means) > 1
-                else 0.0
-            ),
+            "std": (float(np.std(seed_means, ddof=1)) if len(seed_means) > 1 else 0.0),
         }
 
     return summary
+
+
 def save_results_csv(
     rows: list[dict[str, Any]],
     output_path: Path,
@@ -218,25 +211,16 @@ def plot_missing_steps(
                 and float(row["fraction"]) == fraction
             ):
                 seed = int(row["seed"])
-                seed_groups.setdefault(seed, []).append(
-                    float(row["macro_f1"])
-                )
+                seed_groups.setdefault(seed, []).append(float(row["macro_f1"]))
 
         if not seed_groups:
             continue
 
-        seed_means = [
-            float(np.mean(scores))
-            for scores in seed_groups.values()
-        ]
+        seed_means = [float(np.mean(scores)) for scores in seed_groups.values()]
 
         fractions.append(fraction)
         means.append(float(np.mean(seed_means)))
-        stds.append(
-            float(np.std(seed_means, ddof=1))
-            if len(seed_means) > 1
-            else 0.0
-        )
+        stds.append(float(np.std(seed_means, ddof=1)) if len(seed_means) > 1 else 0.0)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -292,9 +276,7 @@ def plot_raw_degradation(
             degraded_means.append(float(np.mean(values[condition])))
 
     if not clean_means:
-        raise ValueError(
-            f"No paired clean/degraded results for {condition}"
-        )
+        raise ValueError(f"No paired clean/degraded results for {condition}")
 
     labels = ["Clean", condition.replace("_", " ").title()]
 
@@ -304,10 +286,8 @@ def plot_raw_degradation(
     ]
 
     stds = [
-        float(np.std(clean_means, ddof=1))
-        if len(clean_means) > 1 else 0.0,
-        float(np.std(degraded_means, ddof=1))
-        if len(degraded_means) > 1 else 0.0,
+        float(np.std(clean_means, ddof=1)) if len(clean_means) > 1 else 0.0,
+        float(np.std(degraded_means, ddof=1)) if len(degraded_means) > 1 else 0.0,
     ]
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -320,8 +300,9 @@ def plot_raw_degradation(
     plt.tight_layout()
     plt.savefig(output_path, dpi=200)
     plt.close()
+
+
 def load_experiment_configs(
-    
     config_name: str = "robustness_uah",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load A3 settings and the original B2 baseline configuration."""
@@ -332,16 +313,14 @@ def load_experiment_configs(
     baseline_cfg = load_config(baseline_name)
 
     if baseline_cfg["data"]["lodo_dataset"] != robustness_cfg["data"]["lodo_dataset"]:
-        raise ValueError(
-            "A3 and baseline configurations must use the same LODO dataset."
-        )
+        raise ValueError("A3 and baseline configurations must use the same LODO dataset.")
 
     if baseline_cfg["data"]["splits"] != robustness_cfg["data"]["splits"]:
-        raise ValueError(
-            "A3 and baseline configurations must use the same split file."
-        )
+        raise ValueError("A3 and baseline configurations must use the same split file.")
 
     return robustness_cfg, baseline_cfg
+
+
 def load_lodo_folds(
     robustness_cfg: dict[str, Any],
 ) -> tuple[list[Path], Path, list[dict[str, Any]]]:
@@ -372,6 +351,8 @@ def load_lodo_folds(
         raise ValueError(f"Expected 6 LODO folds, found {len(folds)}.")
 
     return clean_dirs, split_path, folds
+
+
 def validate_degradation_directories(
     robustness_cfg: dict[str, Any],
 ) -> dict[str, Path]:
@@ -384,18 +365,16 @@ def validate_degradation_directories(
         directory = processed_dir / settings["directory"]
 
         if not directory.exists():
-            raise FileNotFoundError(
-                f"Degraded dataset not found: {directory}"
-            )
+            raise FileNotFoundError(f"Degraded dataset not found: {directory}")
 
         if not (directory / "manifest.csv").exists():
-            raise FileNotFoundError(
-                f"Manifest not found in: {directory}"
-            )
+            raise FileNotFoundError(f"Manifest not found in: {directory}")
 
         degradation_dirs[name] = directory
 
     return degradation_dirs
+
+
 def run_one_fold(
     seed: int,
     fold: dict[str, Any],
@@ -479,6 +458,8 @@ def run_one_fold(
         )
 
     return rows
+
+
 def run_experiment(
     robustness_cfg: dict[str, Any],
     baseline_cfg: dict[str, Any],
@@ -487,14 +468,9 @@ def run_experiment(
 
     clean_dirs, _, folds = load_lodo_folds(robustness_cfg)
 
-    degradation_dirs = validate_degradation_directories(
-        robustness_cfg
-    )
+    degradation_dirs = validate_degradation_directories(robustness_cfg)
 
-    classes = [
-        S.CLASS_TO_ID[name]
-        for name in baseline_cfg["classes"]
-    ]
+    classes = [S.CLASS_TO_ID[name] for name in baseline_cfg["classes"]]
 
     seeds = robustness_cfg["training"]["seeds"]
     all_rows: list[dict[str, Any]] = []
@@ -523,6 +499,8 @@ def run_experiment(
             all_rows.extend(fold_rows)
 
     return all_rows
+
+
 def main() -> None:
     """Load configuration, run experiments, and save results."""
 
