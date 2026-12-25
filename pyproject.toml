@@ -16,6 +16,7 @@ dependencies = [
     "uvicorn>=0.30",
     "websockets>=13",
     "opencv-python>=5.1.0.95",
+    "matplotlib>=3.11.2",
 ]
 
 [dependency-groups]
