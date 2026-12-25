@@ -178,3 +178,48 @@ def test_invalid_dropout_fraction():
 
     with pytest.raises(ValueError):
         drop_imu_samples(acc, fraction=1.5)
+
+
+def test_90_degree_x_rotation():
+    acc = np.array([[0.0, 1.0, 0.0]])
+
+    rotated, _ = rotate_imu_axes(acc, rotation_deg=(90, 0, 0))
+
+    np.testing.assert_allclose(
+        rotated,
+        [[0.0, 0.0, 1.0]],
+        atol=1e-7,
+    )
+
+
+def test_90_degree_y_rotation():
+    acc = np.array([[0.0, 0.0, 1.0]])
+
+    rotated, _ = rotate_imu_axes(acc, rotation_deg=(0, 90, 0))
+
+    np.testing.assert_allclose(
+        rotated,
+        [[1.0, 0.0, 0.0]],
+        atol=1e-7,
+    )
+
+
+def test_rotation_starts_at_sample_2000():
+    acc = np.zeros((2100, 3))
+    acc[:, 0] = 1.0
+
+    rotated, _ = rotate_imu_axes(
+        acc,
+        start=2000,
+        rotation_deg=(0, 0, 90),
+    )
+
+    # Before sample 2000, values remain unchanged.
+    np.testing.assert_allclose(rotated[:2000], acc[:2000])
+
+    # From sample 2000 onward, the Z rotation is applied.
+    np.testing.assert_allclose(
+        rotated[2000:],
+        [[0.0, 1.0, 0.0]] * 100,
+        atol=1e-7,
+    )

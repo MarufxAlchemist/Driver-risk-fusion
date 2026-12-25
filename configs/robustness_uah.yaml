@@ -22,28 +22,103 @@ missing_steps:
   seed: 0
 
 degradations:
+
   noise:
-    directory: uah_noise20
-    snr_db: 20.0
-    seed: 42
+    levels:
+      - name: noise_20db
+        directory: uah_noise20
+        snr_db: 20.0
+        seed: 42
+
+      - name: noise_10db
+        directory: uah_noise10
+        snr_db: 10.0
+        seed: 42
+
+      - name: noise_0db
+        directory: uah_noise0
+        snr_db: 0.0
+        seed: 42
 
   random_sample_loss:
-    directory: uah_drop10
-    fraction: 0.1
-    contiguous: false
-    seed: 42
+    levels:
+      - name: random_loss_10
+        directory: uah_drop10
+        fraction: 0.1
+        contiguous: false
+        seed: 42
+
+      - name: random_loss_25
+        directory: uah_drop25
+        fraction: 0.25
+        contiguous: false
+        seed: 42
+
+      - name: random_loss_50
+        directory: uah_drop50
+        fraction: 0.5
+        contiguous: false
+        seed: 42
 
   contiguous_sample_loss:
-    directory: uah_drop_contiguous10
-    fraction: 0.1
-    contiguous: true
-    seed: 42
+    levels:
+      - name: contiguous_loss_10
+        directory: uah_drop_contiguous10
+        fraction: 0.1
+        contiguous: true
+        seed: 42
+
+      - name: contiguous_loss_25
+        directory: uah_drop_contiguous25
+        fraction: 0.25
+        contiguous: true
+        seed: 42
+
+      - name: contiguous_loss_50
+        directory: uah_drop_contiguous50
+        fraction: 0.5
+        contiguous: true
+        seed: 42
 
   phone_rotation:
-    directory: uah_rot30
-    rotation_deg: [0.0, 0.0, 30.0]
-    rotation_start: 0
+    rotation_start: 2000
     seed: 0
+    levels:
+      - name: rotation_x_15
+        directory: uah_rot_x15
+        rotation_deg: [15.0, 0.0, 0.0]
+
+      - name: rotation_x_30
+        directory: uah_rot_x30
+        rotation_deg: [30.0, 0.0, 0.0]
+
+      - name: rotation_x_60
+        directory: uah_rot_x60
+        rotation_deg: [60.0, 0.0, 0.0]
+
+      - name: rotation_y_15
+        directory: uah_rot_y15
+        rotation_deg: [0.0, 15.0, 0.0]
+
+      - name: rotation_y_30
+        directory: uah_rot_y30
+        rotation_deg: [0.0, 30.0, 0.0]
+
+      - name: rotation_y_60
+        directory: uah_rot_y60
+        rotation_deg: [0.0, 60.0, 0.0]
+
+      - name: rotation_z_15
+        directory: uah_rot_z15
+        rotation_deg: [0.0, 0.0, 15.0]
+
+      - name: rotation_z_30
+        directory: uah_rot_z30
+        rotation_deg: [0.0, 0.0, 30.0]
+
+      - name: rotation_z_60
+        directory: uah_rot_z60
+        rotation_deg: [0.0, 0.0, 60.0]
 
 evaluation:
   folds: all

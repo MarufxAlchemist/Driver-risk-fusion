@@ -22,8 +22,6 @@ from driverisk.utils.paths import data_dir, experiments_dir
 
 log = logging.getLogger(__name__)
 
-MISSING_FRACTIONS = [0.0, 0.1, 0.25, 0.5, 1.0]
-
 
 def make_predictor(model: torch.nn.Module, classes: list[int]):
     """Create a predictor that returns original class IDs."""
@@ -93,9 +91,10 @@ def evaluate_missing_steps(
     classes: list[int],
     clean_dirs: list[Path],
     batch_size: int,
+    fractions: list[float],
     seed: int,
 ) -> dict[float, float]:
-    """Evaluate missing motion steps at different fractions."""
+    """Evaluate missing motion steps at configured fractions."""
 
     dataset = WindowDataset(
         clean_dirs,
@@ -114,7 +113,7 @@ def evaluate_missing_steps(
         predict=make_predictor(model, classes),
         batches=batches,
         modality="motion",
-        fractions=MISSING_FRACTIONS,
+        fractions=fractions,
         seed=seed,
     )
 
@@ -126,6 +125,9 @@ def append_result(
     condition: str,
     macro_f1: float,
     fraction: float | None = None,
+    degradation: str | None = None,
+    level: float | None = None,
+    axis: str | None = None,
 ) -> None:
     """Append one experiment result."""
 
@@ -135,6 +137,9 @@ def append_result(
             "fold": fold,
             "condition": condition,
             "fraction": fraction,
+            "degradation": degradation,
+            "level": level,
+            "axis": axis,
             "macro_f1": macro_f1,
         }
     )
@@ -182,10 +187,17 @@ def save_results_csv(
         "fold",
         "condition",
         "fraction",
+        "degradation",
+        "level",
+        "axis",
         "macro_f1",
     ]
 
-    with output_path.open("w", newline="", encoding="utf-8") as file:
+    with output_path.open(
+        "w",
+        newline="",
+        encoding="utf-8",
+    ) as file:
         writer = csv.DictWriter(file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
@@ -194,14 +206,15 @@ def save_results_csv(
 def plot_missing_steps(
     rows: list[dict[str, Any]],
     output_path: Path,
+    fractions: list[float],
 ) -> None:
-    """Plot missing-step macro-F1 with mean and standard deviation across seeds."""
+    """Plot missing-step macro-F1 across configured fractions."""
 
-    fractions = []
+    x_values = []
     means = []
     stds = []
 
-    for fraction in MISSING_FRACTIONS:
+    for fraction in fractions:
         seed_groups: dict[int, list[float]] = {}
 
         for row in rows:
@@ -218,15 +231,18 @@ def plot_missing_steps(
 
         seed_means = [float(np.mean(scores)) for scores in seed_groups.values()]
 
-        fractions.append(fraction)
+        x_values.append(fraction)
         means.append(float(np.mean(seed_means)))
         stds.append(float(np.std(seed_means, ddof=1)) if len(seed_means) > 1 else 0.0)
+
+    if not x_values:
+        raise ValueError("No missing-step results found.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     plt.figure(figsize=(8, 5))
     plt.errorbar(
-        fractions,
+        x_values,
         means,
         yerr=stds,
         marker="o",
@@ -235,7 +251,7 @@ def plot_missing_steps(
     plt.xlabel("Fraction of missing motion steps")
     plt.ylabel("Macro-F1")
     plt.title("B2 Motion Robustness: Missing Steps")
-    plt.xticks(MISSING_FRACTIONS)
+    plt.xticks(fractions)
     plt.ylim(0.0, 1.0)
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -243,60 +259,142 @@ def plot_missing_steps(
     plt.close()
 
 
+def get_level_value(
+    category: str,
+    level_cfg: dict[str, Any],
+) -> tuple[float | None, str | None]:
+    """Extract the numeric degradation level and optional rotation axis."""
+
+    if category == "noise":
+        return float(level_cfg["snr_db"]), None
+
+    if category in (
+        "random_sample_loss",
+        "contiguous_sample_loss",
+    ):
+        return float(level_cfg["fraction"]), None
+
+    if category == "phone_rotation":
+        angles = level_cfg["rotation_deg"]
+        axis_names = ("x", "y", "z")
+
+        if len(angles) != 3:
+            raise ValueError(f"Rotation must contain three angles: {level_cfg['name']}")
+
+        nonzero = [
+            (axis_names[index], float(angle))
+            for index, angle in enumerate(angles)
+            if float(angle) != 0.0
+        ]
+
+        if len(nonzero) != 1:
+            raise ValueError(
+                f"Each rotation level must rotate exactly one axis: {level_cfg['name']}"
+            )
+
+        axis, angle = nonzero[0]
+        return angle, axis
+
+    raise ValueError(f"Unknown degradation category: {category}")
+
+
 def plot_raw_degradation(
     rows: list[dict[str, Any]],
     condition: str,
     output_path: Path,
+    axis: str | None = None,
 ) -> None:
-    """Compare clean and degraded macro-F1 across seeds."""
+    """Plot a degradation curve with clean baseline reference."""
 
-    seed_scores: dict[int, dict[str, list[float]]] = {}
+    grouped: dict[float, dict[int, list[float]]] = {}
+    clean_by_seed: dict[int, list[float]] = {}
 
     for row in rows:
-        label = row["condition"]
-
-        if label not in ("clean", condition):
-            continue
-
         seed = int(row["seed"])
 
-        seed_scores.setdefault(
+        if row["condition"] == "clean":
+            clean_by_seed.setdefault(seed, []).append(float(row["macro_f1"]))
+
+        if row.get("degradation") != condition:
+            continue
+
+        # Keep X, Y, and Z rotation results separate.
+        if condition == "phone_rotation":
+            if row.get("axis") != axis:
+                continue
+
+        level = row.get("level")
+
+        if level is None:
+            continue
+
+        level = float(level)
+
+        grouped.setdefault(level, {}).setdefault(
             seed,
-            {"clean": [], condition: []},
-        )[label].append(float(row["macro_f1"]))
+            [],
+        ).append(float(row["macro_f1"]))
 
-    clean_means = []
-    degraded_means = []
+    if not grouped:
+        raise ValueError(f"No results found for degradation: {condition}, axis: {axis}")
 
-    for seed in sorted(seed_scores):
-        values = seed_scores[seed]
+    x_values = []
+    means = []
+    stds = []
 
-        if values["clean"] and values[condition]:
-            clean_means.append(float(np.mean(values["clean"])))
-            degraded_means.append(float(np.mean(values[condition])))
+    for level in sorted(grouped):
+        seed_means = [float(np.mean(scores)) for scores in grouped[level].values()]
 
-    if not clean_means:
-        raise ValueError(f"No paired clean/degraded results for {condition}")
+        x_values.append(level)
+        means.append(float(np.mean(seed_means)))
+        stds.append(float(np.std(seed_means, ddof=1)) if len(seed_means) > 1 else 0.0)
 
-    labels = ["Clean", condition.replace("_", " ").title()]
+    clean_means = [float(np.mean(scores)) for scores in clean_by_seed.values()]
 
-    means = [
-        float(np.mean(clean_means)),
-        float(np.mean(degraded_means)),
-    ]
-
-    stds = [
-        float(np.std(clean_means, ddof=1)) if len(clean_means) > 1 else 0.0,
-        float(np.std(degraded_means, ddof=1)) if len(degraded_means) > 1 else 0.0,
-    ]
+    clean_mean = float(np.mean(clean_means)) if clean_means else None
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    plt.figure(figsize=(7, 5))
-    plt.bar(labels, means, yerr=stds, capsize=5)
+    plt.figure(figsize=(8, 5))
+
+    label = condition.replace("_", " ").title()
+
+    if axis is not None:
+        label = f"{label} - {axis.upper()} axis"
+
+    plt.errorbar(
+        x_values,
+        means,
+        yerr=stds,
+        marker="o",
+        capsize=4,
+        label=label,
+    )
+
+    if clean_mean is not None:
+        plt.axhline(
+            clean_mean,
+            linestyle="--",
+            label="Clean baseline",
+        )
+
+    if condition == "phone_rotation":
+        plt.xlabel(f"Rotation angle ({axis.upper()} axis, degrees)")
+        title = f"Phone Rotation - {axis.upper()} Axis"
+
+    elif condition == "noise":
+        plt.xlabel("Noise level (SNR in dB)")
+        title = "Noise Robustness"
+
+    else:
+        plt.xlabel("Fraction of lost samples")
+        title = condition.replace("_", " ").title()
+
     plt.ylabel("Macro-F1")
-    plt.title(f"B2 Motion Robustness: {labels[1]}")
+    plt.title(f"B2 Motion Robustness: {title}")
     plt.ylim(0.0, 1.0)
+    plt.grid(True, alpha=0.3)
+    plt.legend()
     plt.tight_layout()
     plt.savefig(output_path, dpi=200)
     plt.close()
@@ -327,7 +425,9 @@ def load_lodo_folds(
     """Load clean UAH data, split file, and all LODO folds."""
 
     processed_dir = data_dir() / "processed"
+
     clean_dirs = [processed_dir / robustness_cfg["data"]["clean_dir"]]
+
     split_path = processed_dir / robustness_cfg["data"]["splits"]
 
     if not split_path.exists():
@@ -355,22 +455,46 @@ def load_lodo_folds(
 
 def validate_degradation_directories(
     robustness_cfg: dict[str, Any],
-) -> dict[str, Path]:
-    """Check that every degraded UAH dataset exists."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Validate every dataset directory for every degradation level."""
 
     processed_dir = data_dir() / "processed"
     degradation_dirs = {}
 
-    for name, settings in robustness_cfg["degradations"].items():
-        directory = processed_dir / settings["directory"]
+    for category, settings in robustness_cfg["degradations"].items():
+        levels = settings.get("levels")
 
-        if not directory.exists():
-            raise FileNotFoundError(f"Degraded dataset not found: {directory}")
+        if not isinstance(levels, list) or not levels:
+            raise ValueError(f"Degradation {category!r} must contain a non-empty levels list.")
 
-        if not (directory / "manifest.csv").exists():
-            raise FileNotFoundError(f"Manifest not found in: {directory}")
+        validated_levels = []
 
-        degradation_dirs[name] = directory
+        for level_cfg in levels:
+            name = level_cfg["name"]
+            directory_name = level_cfg["directory"]
+            directory = processed_dir / directory_name
+
+            if not directory.exists():
+                raise FileNotFoundError(f"Degraded dataset {name!r} not found: {directory}")
+
+            if not (directory / "manifest.csv").exists():
+                raise FileNotFoundError(f"Manifest not found in: {directory}")
+
+            level_value, axis = get_level_value(
+                category,
+                level_cfg,
+            )
+
+            validated_levels.append(
+                {
+                    "name": name,
+                    "directory": directory,
+                    "level": level_value,
+                    "axis": axis,
+                }
+            )
+
+        degradation_dirs[category] = validated_levels
 
     return degradation_dirs
 
@@ -379,7 +503,7 @@ def run_one_fold(
     seed: int,
     fold: dict[str, Any],
     clean_dirs: list[Path],
-    degradation_dirs: dict[str, Path],
+    degradation_dirs: dict[str, list[dict[str, Any]]],
     robustness_cfg: dict[str, Any],
     baseline_cfg: dict[str, Any],
     classes: list[int],
@@ -388,8 +512,10 @@ def run_one_fold(
 
     rows: list[dict[str, Any]] = []
 
-    # Train and validation data come only from clean UAH trips.
-    train, val, clean_test = L.fold_windows(clean_dirs, fold)
+    train, val, clean_test = L.fold_windows(
+        clean_dirs,
+        fold,
+    )
 
     model, hist = L.train_sensor_lstm(
         train,
@@ -399,7 +525,6 @@ def run_one_fold(
         seed,
     )
 
-    # Evaluate the clean test data.
     clean_result = L._test_result(
         model,
         hist,
@@ -417,7 +542,8 @@ def run_one_fold(
         float(clean_result["macro_f1"]),
     )
 
-    # Evaluate missing-step conditions.
+    missing_cfg = robustness_cfg["missing_steps"]
+
     missing_results = evaluate_missing_steps(
         model,
         train,
@@ -425,7 +551,8 @@ def run_one_fold(
         classes,
         clean_dirs,
         baseline_cfg["b2"]["batch_size"],
-        seed,
+        [float(value) for value in missing_cfg["fractions"]],
+        int(missing_cfg["seed"]),
     )
 
     for fraction, score in missing_results.items():
@@ -435,27 +562,30 @@ def run_one_fold(
             fold_number,
             "missing_steps",
             float(score),
-            float(fraction),
+            fraction=float(fraction),
         )
 
-    # Evaluate each pre-generated raw-sensor degradation.
-    for condition, directory in degradation_dirs.items():
-        result = evaluate_raw_degradation(
-            model,
-            hist,
-            train,
-            fold,
-            classes,
-            directory,
-        )
+    for category, levels in degradation_dirs.items():
+        for level_cfg in levels:
+            result = evaluate_raw_degradation(
+                model,
+                hist,
+                train,
+                fold,
+                classes,
+                level_cfg["directory"],
+            )
 
-        append_result(
-            rows,
-            seed,
-            fold_number,
-            condition,
-            float(result["macro_f1"]),
-        )
+            append_result(
+                rows,
+                seed,
+                fold_number,
+                level_cfg["name"],
+                float(result["macro_f1"]),
+                degradation=category,
+                level=level_cfg["level"],
+                axis=level_cfg["axis"],
+            )
 
     return rows
 
@@ -480,6 +610,7 @@ def run_experiment(
 
         for fold in folds:
             fold_number = fold["fold"]
+
             log.info(
                 "Training seed %s, fold %s",
                 seed,
@@ -519,23 +650,33 @@ def main() -> None:
     output_dir = experiments_dir() / "ablations"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Save every fold and seed result.
     results_path = output_dir / "A3_results.csv"
     save_results_csv(rows, results_path)
 
-    # Save the missing-steps plot.
+    missing_cfg = robustness_cfg["missing_steps"]
+
     plot_missing_steps(
         rows,
         output_dir / "A3_missing_steps.png",
+        [float(value) for value in missing_cfg["fractions"]],
     )
 
-    # Save one plot for each raw-sensor degradation.
-    for condition in robustness_cfg["degradations"]:
-        plot_raw_degradation(
-            rows,
-            condition,
-            output_dir / f"A3_{condition}.png",
-        )
+    # Generate separate plots for X, Y, and Z phone rotations.
+    for category in robustness_cfg["degradations"]:
+        if category == "phone_rotation":
+            for axis in ("x", "y", "z"):
+                plot_raw_degradation(
+                    rows,
+                    category,
+                    output_dir / f"A3_phone_rotation_{axis}.png",
+                    axis=axis,
+                )
+        else:
+            plot_raw_degradation(
+                rows,
+                category,
+                output_dir / f"A3_{category}.png",
+            )
 
     log.info("Experiment completed.")
     log.info("Results saved to %s", results_path)
