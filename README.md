@@ -23,7 +23,7 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P0 Foundations | scaffold, CI, contracts, stub pipeline | ✅ complete (tag `v0.0`) |
 | P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
 | P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
-| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) ✅ done by Tanishq |
+| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq |
 | P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
 
 Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; every baseline completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
@@ -48,7 +48,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 |---|---|---|---|
 | Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ⏳ assigned |
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
-| Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ⏳ assigned 2026-12-24 |
+| Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
 | Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ⏳ assigned |
 
 **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
@@ -63,12 +63,10 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Delivered (task P3-B1):** `src/driverisk/evaluation/degrade_motion.py` with IMU axis rotation ("phone moved"), noise, and random or continuous sample loss. They run on the raw accelerometer before feature extraction, through `scripts/process_uah.py` (`--rotation-deg`, `--snr-db`, `--drop-fraction`), are off by default, and are covered by unit tests.
 - **Using it:** always pass a separate `--out` folder for degraded trips. The default output is the clean `data/processed/uah`, which `--overwrite` would replace.
 
-**Tanishq — next task.** Branch `feat/b-robustness-curves`
-- **Task:** robustness curves for the motion-only model, B2 (first part of task P3-C4; method in `docs/04_experiment_protocol.md` section 3.4). Train B2 on clean trips only, then measure how macro-F1 falls as the **test** trips get worse: missing steps, noise, sample loss, and the phone rotating mid-trip.
-- **How:** for missing steps use `robustness_curve` with fractions 0, 0.1, 0.25, 0.5 and 1.0. For the rest, make degraded trips with `scripts/process_uah.py`, each in its own `--out` folder. B2 weights are not saved in the repo, so train and score in the same run, starting from `scripts/train_baselines_uah.py`.
-- **Rules:** choose the noise, loss and rotation levels before running and write them in a config file. Use the same 6 leave-one-driver-out folds and seeds 0, 1, 2. Report every result, including bad ones.
-- **Done when:** `experiments/ablations/A3.md` has a table (mean ± std over seeds) and a plot for each degradation, the clean score matches the existing B2 result (macro-F1 0.660), and new code has unit tests.
-- **Not part of this:** curves for the camera and fusion models. The fusion models do not exist yet, so A3 stays open until they do.
+**Tanishq — Robustness curves.** Branch `feat/b-robustness-curves` — ✅ **done, merged 2026-12-25**
+- **Delivered (first part of task P3-C4):** robustness curves for the motion-only model, B2, trained on clean trips and tested on degraded ones (6 leave-one-driver-out folds, seeds 0, 1, 2). Report, tables and plots: `experiments/ablations/A3.md`; script `scripts/run_robustness_uah.py`; levels in `configs/robustness_uah.yaml`.
+- **Results (macro-F1, clean 0.657):** missing steps hurt most (0.455 at 25%, 0.247 at 50%); 50% sample loss gives 0.47–0.49; 0 dB noise 0.543, with no clear effect at 10 or 20 dB; a mid-trip phone rotation of 60° gives 0.592 (Y axis) to 0.629 (X and Z).
+- **Still open:** curves for the camera and fusion models. The fusion models do not exist yet, so A3 stays open until they do.
 
 Optional and unassigned: check the event thresholds in `configs/events.yaml` against UAH behaviours (P1-B3).
 
