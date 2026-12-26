@@ -293,9 +293,10 @@ _DEFAULT_EAR_CAL: dict[str, float | int] = {
     "min_gap": 0.08,
     "min_ashman_d": 4.0,
     "max_closed_open_ratio": 0.60,
-    "bimodal_alpha": 0.35,
+    "bimodal_alpha": 0.42,
     "min_open_ear": 0.12,
-    "max_open_iqr": 0.08,
+    "max_open_iqr": 0.115,
+    "max_open_upper_spread": 0.04,
     "open_ratio": 0.60,
     "min_threshold": 0.05,
     "max_threshold": 0.35,
@@ -436,6 +437,7 @@ def calibrate_ear_threshold(
     alpha = float(params["bimodal_alpha"])
     max_ratio = float(params["max_closed_open_ratio"])
     max_open_iqr = float(params["max_open_iqr"])
+    max_upper_spread = float(params["max_open_upper_spread"])
     if lo_thr > hi_thr:
         raise ValueError(f"min_threshold ({lo_thr}) must be <= max_threshold ({hi_thr})")
     if not 0.0 < alpha < 1.0:
@@ -444,6 +446,8 @@ def calibrate_ear_threshold(
         raise ValueError(f"max_closed_open_ratio must be in (0, 1), got {max_ratio}")
     if max_open_iqr <= 0.0:
         raise ValueError(f"max_open_iqr must be positive, got {max_open_iqr}")
+    if max_upper_spread <= 0.0:
+        raise ValueError(f"max_open_upper_spread must be positive, got {max_upper_spread}")
 
     arr = np.asarray(ear_values, dtype=np.float64).ravel()
     valid = arr[np.isfinite(arr) & (arr >= 0.0) & (arr <= 1.0)]
@@ -485,6 +489,7 @@ def calibrate_ear_threshold(
 
     q25, open_est, q75 = (float(v) for v in np.percentile(valid, [25.0, 50.0, 75.0]))
     open_iqr = q75 - q25
+    upper_spread = q75 - open_est
     if open_est < min_open:
         return EarCalibration(
             threshold=default_thr,
@@ -495,7 +500,7 @@ def calibrate_ear_threshold(
             ear_open=open_est,
             open_iqr=open_iqr,
         )
-    if open_iqr > max_open_iqr:
+    if open_iqr > max_open_iqr or upper_spread > max_upper_spread:
         return EarCalibration(
             threshold=default_thr,
             source="global_default",

@@ -163,6 +163,173 @@ def calibrate_from_sessions(
     return V.calibrate_ear_threshold(ears, config=cfg)
 
 
+def split_driver_timeline(
+    sessions: list[CachedSession],
+    enroll_frac: float,
+) -> tuple[
+    list[tuple[CachedSession, np.ndarray]],
+    list[tuple[CachedSession, np.ndarray]],
+    int,
+]:
+    """Split one driver's sessions chronologically at `enroll_frac` of total frames.
+
+    Returns `(enr_slices, ev_slices, n_enr_frames)` and asserts strict temporal ordering
+    and zero overlap between enrollment and evaluation frame indices.
+    """
+    ds = sorted(sessions, key=lambda s: (s.timestamp, s.stem))
+    assert all(ds[i].timestamp <= ds[i + 1].timestamp for i in range(len(ds) - 1)), (
+        f"{ds[0].driver}: sessions are not in chronological order"
+    )
+    n_total = sum(len(s.ear) for s in ds)
+    cut = int(np.floor(n_total * enroll_frac))
+
+    enr_slices: list[tuple[CachedSession, np.ndarray]] = []
+    ev_slices: list[tuple[CachedSession, np.ndarray]] = []
+    enr_global: list[int] = []
+    ev_global: list[int] = []
+    offset = 0
+
+    for s in ds:
+        n_frames = len(s.ear)
+        enr_end = max(0, min(n_frames, cut - offset))
+        enr_idx = np.arange(0, enr_end, dtype=np.int64)
+        ev_idx = np.arange(enr_end, n_frames, dtype=np.int64)
+
+        assert enr_idx.size + ev_idx.size == n_frames
+        enr_global.extend(range(offset, offset + enr_end))
+        ev_global.extend(range(offset + enr_end, offset + n_frames))
+        offset += n_frames
+
+        enr_slices.append((s, enr_idx))
+        ev_slices.append((s, ev_idx))
+
+    assert set(enr_global).isdisjoint(set(ev_global)), (
+        f"Timeline overlap detected for {ds[0].driver}"
+    )
+    assert len(enr_global) + len(ev_global) == n_total
+    if enr_global and ev_global:
+        assert enr_global[-1] < ev_global[0], (
+            f"{ds[0].driver}: enrollment frames do not strictly precede evaluation frames"
+        )
+    return enr_slices, ev_slices, len(enr_global)
+
+
+def _format_thr(cal: V.EarCalibration) -> str:
+    return f"{cal.threshold:.3f}" if cal.is_calibrated else f"{cal.threshold:.3f}*"
+
+
+def report_threshold_stability(
+    by_driver: dict[str, list[CachedSession]],
+    cfg: dict[str, Any],
+) -> None:
+    """Compare each driver's calibrated EAR threshold at 20%, 30%, and 50% enrollment."""
+    fracs = (0.20, 0.30, 0.50)
+    print("\n=== Enrollment Threshold Stability (20% vs 30% vs 50% Chronological Enrollment) ===")
+    print(
+        "Note: '*' indicates global_default fallback (excluded from Cal.Range). "
+        "Nested prefixes (20% < 30% < 50%) are not independent experiments."
+    )
+    header = (
+        f"{'Driver':<7} {'Thr20':>6} {'Thr30':>6} {'Thr50':>6} {'Cal.Range':>9} | "
+        f"{'Method20':<16} {'Method30':<16} {'Method50':<16} | {'Fallbacks (reason, n_valid)'}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    for drv in sorted(by_driver):
+        cals: list[V.EarCalibration] = []
+        for frac in fracs:
+            enr_slices, _, _ = split_driver_timeline(by_driver[drv], frac)
+            cals.append(calibrate_from_sessions(enr_slices, cfg))
+
+        calibrated_thrs = [c.threshold for c in cals if c.is_calibrated]
+        thr_range = (
+            f"{max(calibrated_thrs) - min(calibrated_thrs):.3f}" if calibrated_thrs else "n/a"
+        )
+        fallbacks = [
+            f"{int(round(frac * 100))}%:{cal.reason}(n={cal.n_valid})"
+            for frac, cal in zip(fracs, cals, strict=True)
+            if not cal.is_calibrated
+        ]
+        fb_str = ", ".join(fallbacks) if fallbacks else "none"
+        print(
+            f"{drv:<7} {_format_thr(cals[0]):>6} {_format_thr(cals[1]):>6} "
+            f"{_format_thr(cals[2]):>6} {thr_range:>9} | "
+            f"{cals[0].method:<16} {cals[1].method:<16} {cals[2].method:<16} | {fb_str}"
+        )
+
+
+def _quartiles(ears: np.ndarray) -> tuple[float, float, float, float]:
+    q25, q50, q75 = (float(v) for v in np.percentile(ears, [25.0, 50.0, 75.0]))
+    return q25, q50, q75, q75 - q25
+
+
+def report_distribution_shift(
+    by_driver: dict[str, list[CachedSession]],
+    cfg: dict[str, Any],
+    enroll_frac: float = 0.30,
+) -> None:
+    """Descriptive enrollment-to-evaluation EAR distribution-shift diagnostic.
+
+    Enrollment EARs only are used to estimate thresholds; evaluation EARs are used only for
+    descriptive distribution statistics; evaluation labels are used only for post-hoc metrics.
+    """
+    global_thr = float(cfg["ear_threshold"])
+    pct_enr = int(round(enroll_frac * 100))
+    pct_ev = 100 - pct_enr
+    priority = {"gE/29", "gB/7", "gZ/37", "gF/23"}
+    print(f"\n=== Enrollment-to-Evaluation Distribution Shift ({pct_enr}% / {pct_ev}% Split) ===")
+    print(
+        "Separation: enrollment data -> threshold; eval EAR -> descriptive shift only; "
+        "eval labels -> post-hoc P/R/F1 only. '*' = priority driver."
+    )
+    header = (
+        f"{'Driver':<8} {'N_enr':>5} {'N_ev':>5} | "
+        f"{'Enr Q25/Q50/Q75':<17} | {'Ev  Q25/Q50/Q75':<17} | "
+        f"{'dQ50':>6} {'dIQR':>6} | {'Thr':>6} {'Method':<16} {'Reason':<22} | "
+        f"{'F1_glb':>6} {'F1_cal':>6}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    for drv in sorted(by_driver):
+        enr_slices, ev_slices, _ = split_driver_timeline(by_driver[drv], enroll_frac)
+        cal = calibrate_from_sessions(enr_slices, cfg)
+
+        enr_raw = (
+            np.concatenate([s.ear[idx] for s, idx in enr_slices]) if enr_slices else np.empty(0)
+        )
+        enr_valid = enr_raw[np.isfinite(enr_raw) & (enr_raw >= 0.0) & (enr_raw <= 1.0)]
+        ev_raw = np.concatenate([s.ear[idx] for s, idx in ev_slices]) if ev_slices else np.empty(0)
+        ev_valid = ev_raw[np.isfinite(ev_raw) & (ev_raw >= 0.0) & (ev_raw <= 1.0)]
+
+        ev_lbl_ears, ev_lbl_truth = [], []
+        for s, idx in ev_slices:
+            mask = (s.label[idx] >= 0) & np.isfinite(s.ear[idx])
+            if mask.any():
+                ev_lbl_ears.append(s.ear[idx][mask])
+                ev_lbl_truth.append(s.label[idx][mask] == 1)
+
+        tag = f"{drv}*" if drv in priority else drv
+        if enr_valid.size == 0 or ev_valid.size == 0 or not ev_lbl_ears:
+            print(f"{tag:<8} {enr_valid.size:>5} {ev_valid.size:>5} | (insufficient data)")
+            continue
+
+        e25, e50, e75, eiqr = _quartiles(enr_valid)
+        v25, v50, v75, viqr = _quartiles(ev_valid)
+        ears_ev = np.concatenate(ev_lbl_ears)
+        truth_ev = np.concatenate(ev_lbl_truth)
+        mg = compute_metrics(truth_ev, ears_ev < global_thr)
+        mc = compute_metrics(truth_ev, ears_ev < cal.threshold)
+        print(
+            f"{tag:<8} {enr_valid.size:>5} {ev_valid.size:>5} | "
+            f"{e25:.3f}/{e50:.3f}/{e75:.3f} | {v25:.3f}/{v50:.3f}/{v75:.3f} | "
+            f"{v50 - e50:>+6.3f} {viqr - eiqr:>+6.3f} | "
+            f"{_format_thr(cal):>6} {cal.method:<16} {cal.reason:<22} | "
+            f"{mg['f1']:>6.3f} {mc['f1']:>6.3f}"
+        )
+
+
 def evaluate_baseline(sessions: list[CachedSession], global_thr: float) -> dict[str, float]:
     """Reproduce the full-dataset global-threshold baseline across all labelled frames."""
     truths, preds = [], []
@@ -204,47 +371,14 @@ def evaluate_chronological_split(
     highlight: dict[str, tuple[V.EarCalibration, dict[str, float], dict[str, float]]] = {}
 
     for drv in sorted(by_driver):
-        ds = sorted(by_driver[drv], key=lambda s: (s.timestamp, s.stem))
-        assert all(ds[i].timestamp <= ds[i + 1].timestamp for i in range(len(ds) - 1)), (
-            f"{drv}: sessions are not in chronological order"
-        )
-
-        n_total = sum(len(s.ear) for s in ds)
-        cut = int(np.floor(n_total * enroll_frac))
-
-        enr_slices: list[tuple[CachedSession, np.ndarray]] = []
+        enr_slices, ev_slices, n_enr_frames = split_driver_timeline(by_driver[drv], enroll_frac)
         ev_ears, ev_truth = [], []
-        enr_global: list[int] = []
-        ev_global: list[int] = []
-        offset = 0
-
-        for s in ds:
-            n_frames = len(s.ear)
-            enr_end = max(0, min(n_frames, cut - offset))
-            enr_idx = np.arange(0, enr_end, dtype=np.int64)
-            ev_idx = np.arange(enr_end, n_frames, dtype=np.int64)
-
-            assert enr_idx.size + ev_idx.size == n_frames
-            enr_global.extend(range(offset, offset + enr_end))
-            ev_global.extend(range(offset + enr_end, offset + n_frames))
-            offset += n_frames
-
-            enr_slices.append((s, enr_idx))
+        for s, ev_idx in ev_slices:
             ev_mask = (s.label[ev_idx] >= 0) & np.isfinite(s.ear[ev_idx])
             if ev_mask.any():
                 ev_ears.append(s.ear[ev_idx][ev_mask])
                 ev_truth.append(s.label[ev_idx][ev_mask] == 1)
 
-        overlap = len(set(enr_global) & set(ev_global))
-        total_overlap += overlap
-        assert overlap == 0, f"Timeline overlap detected for {drv}"
-        assert len(enr_global) + len(ev_global) == n_total
-        if enr_global and ev_global:
-            assert enr_global[-1] < ev_global[0], (
-                f"{drv}: enrollment frames do not strictly precede evaluation frames"
-            )
-
-        n_enr_frames = len(enr_global)
         if n_enr_frames == 0:
             print(f"WARNING: {drv} has 0 enrollment frames; falling back to global default.")
 
@@ -452,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
         f"N={base['n']}, closed={base['closed']}, "
         f"P={base['prec']:.3f}, R={base['rec']:.3f}, F1={base['f1']:.4f}"
     )
+
+    report_threshold_stability(by_driver, cfg)
+    report_distribution_shift(by_driver, cfg, enroll_frac=0.30)
 
     for frac in (0.20, 0.30, 0.50):
         evaluate_chronological_split(by_driver, cfg, frac)

@@ -40,9 +40,10 @@ ear_calibration:
   min_gap: 0.08              # minimum mean separation (mu_open - mu_closed) for bimodal mode
   min_ashman_d: 4.0          # minimum Ashman's D separation (rejects weak/open-only splits)
   max_closed_open_ratio: 0.60  # plausibility cap: med_closed / med_open must not exceed this
-  bimodal_alpha: 0.35        # asymmetric threshold: med_closed + alpha * (med_open - med_closed)
+  bimodal_alpha: 0.42        # asymmetric threshold: med_closed + alpha * (med_open - med_closed)
   min_open_ear: 0.12         # open-eye center must reach this; guards against all-closed windows
-  max_open_iqr: 0.08         # max IQR (q75 - q25) for a reliable unimodal open-eye baseline
+  max_open_iqr: 0.115        # max IQR (q75 - q25) for a reliable unimodal open-eye baseline
+  max_open_upper_spread: 0.04  # max upper semi-IQR (q75 - q50) for open-eye mode stability
   open_ratio: 0.60           # unimodal open-eyes fallback: threshold = open_ratio * median(EAR)
   min_threshold: 0.05        # lower physical clamp for a calibrated threshold
   max_threshold: 0.35        # upper physical clamp for a calibrated threshold

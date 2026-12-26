@@ -340,8 +340,8 @@ def test_calibrate_ear_bimodal_weighted() -> None:
     cal = V.calibrate_ear_threshold(ears)
     assert cal.is_calibrated and cal.source == "driver_calibrated"
     assert cal.method == "bimodal_weighted" and cal.reason == "ok"
-    # Asymmetric placement: 0.06 + 0.35 * (0.32 - 0.06) = 0.151
-    assert cal.threshold == pytest.approx(0.151, abs=0.015)
+    # Asymmetric placement: 0.06 + 0.42 * (0.32 - 0.06) = 0.1692
+    assert cal.threshold == pytest.approx(0.1692, abs=0.015)
     assert cal.threshold_override == cal.threshold
     assert cal.n_valid == 500
     assert cal.ear_open == pytest.approx(0.32, abs=0.015)
@@ -427,8 +427,8 @@ def test_calibrate_ear_handles_invalid_and_insufficient_inputs() -> None:
     mixed = np.concatenate([valid, bad])
     c_mixed = V.calibrate_ear_threshold(mixed)
     assert c_mixed.is_calibrated and c_mixed.method == "bimodal_weighted"
-    # 0.06 + 0.35 * (0.30 - 0.06) = 0.144
-    assert c_mixed.n_valid == 60 and c_mixed.threshold == pytest.approx(0.144)
+    # 0.06 + 0.42 * (0.30 - 0.06) = 0.1608
+    assert c_mixed.n_valid == 60 and c_mixed.threshold == pytest.approx(0.1608)
 
 
 def test_calibrate_ear_fallback_keeps_global_default_meta() -> None:
@@ -471,7 +471,7 @@ def test_calibrate_driver_ear_respects_image_aspect_ratio() -> None:
     assert cal.is_calibrated and cal.method == "bimodal_weighted"
     assert cal.ear_open == pytest.approx(0.30, abs=1e-5)
     assert cal.ear_closed == pytest.approx(0.06, abs=1e-5)
-    assert cal.threshold == pytest.approx(0.144, abs=1e-5)
+    assert cal.threshold == pytest.approx(0.1608, abs=1e-5)
 
 
 def test_calibrate_ear_clamps_extreme_thresholds() -> None:
@@ -497,24 +497,45 @@ def test_calibrate_ear_rejects_unreliable_or_open_only_splits() -> None:
     assert cal_open.reason == "ok" and cal_open.open_iqr is not None and cal_open.open_iqr <= 0.08
     assert cal_open.threshold == pytest.approx(0.60 * 0.34, abs=0.01)
 
-    # Wide/ambiguous distribution (Ashman's D < 4.0 AND high IQR > max_open_iqr) must fall back
+    # Wide/ambiguous distribution (Ashman's D < 4.0 AND high IQR/upper spread) must fall back
     # to global_default rather than trusting an unreliable open_baseline median.
     rng = np.random.default_rng(99)
-    ears_weak = np.concatenate([rng.normal(0.30, 0.05, 300), rng.normal(0.16, 0.04, 60)])
+    ears_weak = np.concatenate([rng.normal(0.30, 0.06, 300), rng.normal(0.16, 0.05, 60)])
     cal_weak = V.calibrate_ear_threshold(ears_weak)
     assert not cal_weak.is_calibrated and cal_weak.source == "global_default"
     assert cal_weak.method == "global_default" and cal_weak.reason == "ambiguous_distribution"
     assert cal_weak.threshold == V.load_vision_config()["ear_threshold"]
-    assert cal_weak.open_iqr is not None and cal_weak.open_iqr > 0.08
+    assert cal_weak.open_iqr is not None
 
 
-def test_calibrate_ear_drowsy_mixed_enrollment_falls_back_globally() -> None:
-    # Heavily drowsy/mixed enrollment (~38% closed/transition, Ashman's D < 4.0) has wide IQR
-    # and must fall back to global_default (0.15) instead of underestimating open_baseline.
+def test_calibrate_ear_drowsy_mixed_enrollment_and_upper_spread_guard() -> None:
+    # 1. Stable open-eye distribution (q75 - q50 <= 0.04, IQR <= 0.115) -> open_baseline
+    stable_open = np.concatenate([np.full(80, 0.28), np.full(80, 0.30), np.full(40, 0.31)])
+    cal_stable = V.calibrate_ear_threshold(stable_open)
+    assert cal_stable.is_calibrated and cal_stable.source == "driver_calibrated"
+    assert cal_stable.method == "open_baseline" and cal_stable.reason == "ok"
+    assert cal_stable.threshold == pytest.approx(0.60 * 0.30)
+
+    # 2. Partially closed enrollment with tight open-eye upper half -> open_baseline
     rng = np.random.default_rng(77)
+    ears_clean_partial = np.concatenate([rng.normal(0.295, 0.015, 220), rng.normal(0.19, 0.02, 80)])
+    cal_ok = V.calibrate_ear_threshold(ears_clean_partial)
+    assert cal_ok.is_calibrated and cal_ok.method == "open_baseline" and cal_ok.reason == "ok"
+
+    # 3. Exceeding max_open_upper_spread (q75 - q50 = 0.07 > 0.04) even when IQR <= 0.115
+    #    must fall back to global_default (0.15).
+    ears_wide_upper = np.concatenate([np.full(50, 0.27), np.full(50, 0.29), np.full(50, 0.36)])
+    cal_upper = V.calibrate_ear_threshold(ears_wide_upper)
+    assert not cal_upper.is_calibrated and cal_upper.source == "global_default"
+    assert cal_upper.method == "global_default" and cal_upper.reason == "ambiguous_distribution"
+    assert cal_upper.threshold == V.load_vision_config()["ear_threshold"]
+    assert cal_upper.threshold_override is None
+
+    # 4. Noisy/ambiguous mixed enrollment (~38% closed/transition, wide upper spread & IQR)
+    #    must fall back to global_default (0.15).
     ears_mixed = np.concatenate(
         [
-            rng.normal(0.25, 0.04, 150),
+            rng.normal(0.25, 0.06, 150),
             rng.normal(0.10, 0.04, 100),
             rng.uniform(0.10, 0.24, 50),
         ]
@@ -526,6 +547,73 @@ def test_calibrate_ear_drowsy_mixed_enrollment_falls_back_globally() -> None:
     assert cal.threshold == V.load_vision_config()["ear_threshold"]
 
 
+def test_calibrate_ear_threshold_stability_across_prefixes() -> None:
+    # Enrollment-only EAR array (no evaluation labels)
+    rng = np.random.default_rng(12)
+    ears = np.concatenate(
+        [
+            rng.normal(0.30, 0.02, 900),
+            rng.normal(0.06, 0.015, 100),
+        ]
+    )
+    rng.shuffle(ears)
+    cals = [V.calibrate_ear_threshold(ears[: int(len(ears) * frac)]) for frac in (0.20, 0.30, 0.50)]
+    assert all(c.is_calibrated and c.source == "driver_calibrated" for c in cals)
+    assert all(c.method == "bimodal_weighted" and c.reason == "ok" for c in cals)
+    thrs = [c.threshold for c in cals]
+    assert max(thrs) - min(thrs) < 0.02
+
+
+def _eval_script():
+    import importlib.util
+    import sys
+
+    from driverisk.utils.paths import repo_root
+
+    path = repo_root() / "scripts" / "evaluate_ear_calibration.py"
+    spec = importlib.util.spec_from_file_location("evaluate_ear_calibration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_timeline_split_no_overlap_and_quartiles() -> None:
+    from datetime import UTC, datetime
+
+    ev = _eval_script()
+
+    s1 = ev.CachedSession(
+        driver="d01",
+        stem="s1",
+        timestamp=datetime(2026, 1, 1, 10, 0, tzinfo=UTC),
+        landmarks=np.zeros((100, 478, 3)),
+        matrices=np.zeros((100, 4, 4)),
+        size=(1280, 720),
+        ear=np.full(100, 0.30),
+        label=np.zeros(100, dtype=np.int8),
+        overlap_frames=0,
+    )
+    s2 = ev.CachedSession(
+        driver="d01",
+        stem="s2",
+        timestamp=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+        landmarks=np.zeros((100, 478, 3)),
+        matrices=np.zeros((100, 4, 4)),
+        size=(1280, 720),
+        ear=np.full(100, 0.28),
+        label=np.zeros(100, dtype=np.int8),
+        overlap_frames=0,
+    )
+    enr, eval_, n_enr = ev.split_driver_timeline([s2, s1], 0.30)  # pass out-of-order
+    assert n_enr == 60
+    assert enr[0][0].stem == "s1" and len(enr[0][1]) == 60 and len(enr[1][1]) == 0
+    assert len(eval_[0][1]) == 40 and len(eval_[1][1]) == 100
+    q25, q50, q75, iqr = ev._quartiles(np.array([0.1, 0.2, 0.3, 0.4]))
+    assert q50 == pytest.approx(0.25) and iqr == pytest.approx(q75 - q25)
+
+
 def test_calibrate_ear_rejects_invalid_config() -> None:
     cfg = V.load_vision_config()
     ears = np.full(50, 0.30)
@@ -534,6 +622,8 @@ def test_calibrate_ear_rejects_invalid_config() -> None:
         ("bimodal_alpha", 1.0),
         ("max_closed_open_ratio", 1.2),
         ("max_open_iqr", 0.0),
+        ("max_open_upper_spread", 0.0),
+        ("max_open_upper_spread", -0.1),
     ]:
         bad_cfg = {**cfg, "ear_calibration": {**cfg["ear_calibration"], key: bad_val}}
         with pytest.raises(ValueError):
