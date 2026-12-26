@@ -282,3 +282,255 @@ def extract_vision_features(
     }
     all_nan = [c for c in S.VISION_COLUMNS if frame[c].isna().all()]
     return VisionResult(frame, meta, all_nan)
+
+
+# --- per-driver EAR calibration (P1-A2 / P4-A1) ---------------------------------------------
+_DEFAULT_EAR_CAL: dict[str, float | int] = {
+    "min_samples": 30,
+    "n_bins": 128,
+    "min_closed_frac": 0.01,
+    "max_closed_frac": 0.65,
+    "min_gap": 0.08,
+    "min_ashman_d": 4.0,
+    "max_closed_open_ratio": 0.60,
+    "bimodal_alpha": 0.42,
+    "min_open_ear": 0.12,
+    "max_open_iqr": 0.115,
+    "max_open_upper_spread": 0.04,
+    "open_ratio": 0.60,
+    "min_threshold": 0.05,
+    "max_threshold": 0.35,
+}
+_MIN_EYE_LANDMARKS = max(*RIGHT_EYE, *LEFT_EYE) + 1
+
+
+@dataclass(frozen=True)
+class EarCalibration:
+    """Result of estimating one driver's EAR closure threshold from enrollment data."""
+
+    threshold: float
+    source: str  # "driver_calibrated" or "global_default" (matches contract meta values)
+    method: str  # "bimodal_weighted" | "open_baseline" | "global_default"
+    reason: str  # "ok" | "insufficient_samples" | "no_open_eyes" | "ambiguous_distribution"
+    n_valid: int
+    ear_closed: float | None = None
+    ear_open: float | None = None
+    separation: float | None = None
+    ashman_d: float | None = None
+    closed_fraction: float | None = None
+    open_iqr: float | None = None
+
+    @property
+    def is_calibrated(self) -> bool:
+        return self.source == "driver_calibrated"
+
+    @property
+    def threshold_override(self) -> float | None:
+        """Value for `extract_vision_features(..., ear_threshold=...)` (`None` on fallback)."""
+        return self.threshold if self.is_calibrated else None
+
+
+def _otsu_split(x: np.ndarray, n_bins: int) -> dict[str, float] | None:
+    """1D Otsu split stats for valid EAR values `x`; `None` if range is degenerate."""
+    lo, hi = float(x.min()), float(x.max())
+    if hi - lo < 1e-9:
+        return None
+    hist, edges = np.histogram(x, bins=n_bins, range=(lo, hi))
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    w = hist / hist.sum()
+    w0 = np.cumsum(w)[:-1]
+    w1 = 1.0 - w0
+    mu = np.cumsum(w * centers)[:-1]
+    mu_t = float((w * centers).sum())
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mu0 = mu / w0
+        mu1 = (mu_t - mu) / w1
+        sb = w0 * w1 * (mu1 - mu0) ** 2
+    sb = np.where((w0 > 0) & (w1 > 0), sb, -1.0)
+    if not np.any(sb >= 0.0):
+        return None
+    k = int(np.argmax(sb))
+    split = float(edges[k + 1])
+    low, high = x[x <= split], x[x > split]
+    if low.size == 0 or high.size == 0:
+        return None
+    mu0_f, mu1_f = float(low.mean()), float(high.mean())
+    s0_f, s1_f = float(low.std()), float(high.std())
+    denom = float(np.sqrt(0.5 * (s0_f * s0_f + s1_f * s1_f)))
+    ashman_d = abs(mu1_f - mu0_f) / denom if denom > 1e-9 else float("inf")
+    return {
+        "w0": float(low.size / x.size),
+        "med0": float(np.median(low)),
+        "med1": float(np.median(high)),
+        "gap": mu1_f - mu0_f,
+        "ashman_d": ashman_d,
+    }
+
+
+def enrollment_ear_values(
+    landmarks: np.ndarray,
+    matrices: np.ndarray | None = None,
+    *,
+    config: dict[str, Any] | None = None,
+    image_size: tuple[int, int] | None = None,
+) -> np.ndarray:
+    """Mean EAR per enrollment frame `[F]` float64 (`NaN` where eyes cannot be read).
+
+    Uses the same aspect-ratio scaling and `eye_max_abs_yaw_deg` guard as `frame_features`.
+    `landmarks [F, 468|478, 3]`; `matrices [F, 4, 4]` (or `None`).
+    """
+    cfg = config or load_vision_config()
+    lm = np.asarray(landmarks, dtype=np.float64)
+    if lm.size == 0:
+        return np.empty(0, dtype=np.float64)
+    if lm.ndim != 3 or lm.shape[1] < _MIN_EYE_LANDMARKS or lm.shape[2] < 3:
+        raise ValueError(
+            f"landmarks must have shape [F, >={_MIN_EYE_LANDMARKS}, >=3], got {lm.shape}"
+        )
+    mats: np.ndarray | None = None
+    if matrices is not None:
+        mats = np.asarray(matrices, dtype=np.float64)
+        if mats.ndim != 3 or mats.shape[0] != lm.shape[0] or mats.shape[1] < 3 or mats.shape[2] < 3:
+            raise ValueError(
+                f"matrices must have shape [{lm.shape[0]}, >=3, >=3], got {mats.shape}"
+            )
+
+    aspect_hw = image_size[1] / image_size[0] if image_size else 1.0
+    max_yaw = float(cfg["eye_max_abs_yaw_deg"])
+    eye_idx = (*RIGHT_EYE, *LEFT_EYE)
+    ears = np.full(lm.shape[0], np.nan, dtype=np.float64)
+    for f in range(lm.shape[0]):
+        if not np.isfinite(lm[f, eye_idx, :3]).all():
+            continue
+        if mats is not None and np.isfinite(mats[f, :3, :3]).all():
+            yaw, _, _ = head_pose(mats[f])
+            if np.isfinite(yaw) and abs(yaw) > max_yaw:
+                continue
+        p = lm[f].copy()
+        p[:, 1] *= aspect_hw
+        ear_r, ear_l = eye_aspect_ratio(p, RIGHT_EYE), eye_aspect_ratio(p, LEFT_EYE)
+        ear = 0.5 * (ear_r + ear_l)
+        if np.isfinite(ear):
+            ears[f] = ear
+    return ears
+
+
+def calibrate_ear_threshold(
+    ear_values: np.ndarray,
+    *,
+    config: dict[str, Any] | None = None,
+) -> EarCalibration:
+    """Estimate a per-driver EAR closure threshold from enrollment EAR values (unsupervised).
+
+    No labels are used. Valid values are finite samples in `[0, 1]`. If the distribution shows
+    two well-separated, plausible clusters (open vs closed eyes via 1D Otsu split checked with
+    cluster share, gap, Ashman's D, and `med_closed / med_open <= max_closed_open_ratio`), the
+    threshold is placed asymmetrically at `med_closed + bimodal_alpha * (med_open - med_closed)`.
+    Otherwise, if the median looks open (`>= min_open_ear`), it falls back to
+    `open_ratio * median(EAR)`. If data are insufficient or appear all closed, it returns the
+    global default from config with `source="global_default"`.
+    """
+    cfg = config or load_vision_config()
+    default_thr = float(cfg["ear_threshold"])
+    params = {**_DEFAULT_EAR_CAL, **(cfg.get("ear_calibration") or {})}
+    lo_thr, hi_thr = float(params["min_threshold"]), float(params["max_threshold"])
+    alpha = float(params["bimodal_alpha"])
+    max_ratio = float(params["max_closed_open_ratio"])
+    max_open_iqr = float(params["max_open_iqr"])
+    max_upper_spread = float(params["max_open_upper_spread"])
+    if lo_thr > hi_thr:
+        raise ValueError(f"min_threshold ({lo_thr}) must be <= max_threshold ({hi_thr})")
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"bimodal_alpha must be in (0, 1), got {alpha}")
+    if not 0.0 < max_ratio < 1.0:
+        raise ValueError(f"max_closed_open_ratio must be in (0, 1), got {max_ratio}")
+    if max_open_iqr <= 0.0:
+        raise ValueError(f"max_open_iqr must be positive, got {max_open_iqr}")
+    if max_upper_spread <= 0.0:
+        raise ValueError(f"max_open_upper_spread must be positive, got {max_upper_spread}")
+
+    arr = np.asarray(ear_values, dtype=np.float64).ravel()
+    valid = arr[np.isfinite(arr) & (arr >= 0.0) & (arr <= 1.0)]
+    n_valid = int(valid.size)
+    if n_valid < int(params["min_samples"]):
+        return EarCalibration(
+            threshold=default_thr,
+            source="global_default",
+            method="global_default",
+            reason="insufficient_samples",
+            n_valid=n_valid,
+        )
+
+    min_open = float(params["min_open_ear"])
+    st = _otsu_split(valid, int(params["n_bins"]))
+    if st is not None:
+        is_bimodal = (
+            float(params["min_closed_frac"]) <= st["w0"] <= float(params["max_closed_frac"])
+            and st["gap"] >= float(params["min_gap"])
+            and st["ashman_d"] >= float(params["min_ashman_d"])
+            and st["med1"] >= min_open
+            and st["med1"] > 0.0
+            and (st["med0"] / st["med1"]) <= max_ratio
+        )
+        if is_bimodal:
+            thr = float(np.clip(st["med0"] + alpha * (st["med1"] - st["med0"]), lo_thr, hi_thr))
+            return EarCalibration(
+                threshold=thr,
+                source="driver_calibrated",
+                method="bimodal_weighted",
+                reason="ok",
+                n_valid=n_valid,
+                ear_closed=st["med0"],
+                ear_open=st["med1"],
+                separation=st["med1"] - st["med0"],
+                ashman_d=st["ashman_d"],
+                closed_fraction=st["w0"],
+            )
+
+    q25, open_est, q75 = (float(v) for v in np.percentile(valid, [25.0, 50.0, 75.0]))
+    open_iqr = q75 - q25
+    upper_spread = q75 - open_est
+    if open_est < min_open:
+        return EarCalibration(
+            threshold=default_thr,
+            source="global_default",
+            method="global_default",
+            reason="no_open_eyes",
+            n_valid=n_valid,
+            ear_open=open_est,
+            open_iqr=open_iqr,
+        )
+    if open_iqr > max_open_iqr or upper_spread > max_upper_spread:
+        return EarCalibration(
+            threshold=default_thr,
+            source="global_default",
+            method="global_default",
+            reason="ambiguous_distribution",
+            n_valid=n_valid,
+            ear_open=open_est,
+            open_iqr=open_iqr,
+        )
+
+    thr = float(np.clip(float(params["open_ratio"]) * open_est, lo_thr, hi_thr))
+    return EarCalibration(
+        threshold=thr,
+        source="driver_calibrated",
+        method="open_baseline",
+        reason="ok",
+        n_valid=n_valid,
+        ear_open=open_est,
+        open_iqr=open_iqr,
+    )
+
+
+def calibrate_driver_ear(
+    landmarks: np.ndarray,
+    matrices: np.ndarray | None = None,
+    *,
+    config: dict[str, Any] | None = None,
+    image_size: tuple[int, int] | None = None,
+) -> EarCalibration:
+    """Compute enrollment EAR values from frames and estimate the driver's EAR threshold."""
+    cfg = config or load_vision_config()
+    ears = enrollment_ear_values(landmarks, matrices, config=cfg, image_size=image_size)
+    return calibrate_ear_threshold(ears, config=cfg)
