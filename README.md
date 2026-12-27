@@ -23,7 +23,7 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P0 Foundations | scaffold, CI, contracts, stub pipeline | ✅ complete (tag `v0.0`) |
 | P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
 | P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
-| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq |
+| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq; inference / replay engine (P3-D1) ✅ done by Gautam |
 | P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
 
 Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; every baseline completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
@@ -51,7 +51,8 @@ Maruf built everything up to the handover. Continuing work is split below.
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
 | Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
 | Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | ⏳ assigned |
-| Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ⏳ assigned |
+| Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ✅ done, merged 2026-12-27 |
+| Gautam (D) | Replay engine fixes + live dashboard | `feat/d-live-dashboard` | ⏳ assigned |
 
 **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
 
@@ -81,10 +82,20 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **How:** write a script (for example `scripts/evaluate_events_uah.py`) that reports found, missed and extra events per type and UAH level, only where speed is above 50 km/h (UAH does not log events below that). Run it with the current limits first. Then choose limits per event type on five drivers and test on the sixth, for all six drivers.
 - **Done when:** before and after results are in `experiments/event_thresholds.md`, the chosen limits are in `configs/events.yaml` and still marked as proposed (the guide must approve them before they are frozen), aggressive trips still have more events per hour than normal ones, and there are unit tests.
 
-**Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay`
-- **Task:** real-time inference / replay engine (task P3-D1). Build it in the (currently empty) `src/driverisk/inference/` package: take a processed trip parquet, slide the contract's 5-second window along it, run a predictor per window, and emit a stream of alert objects in a **replay mode** that steps through the trip at real-time (or accelerated) speed, as if it were arriving live.
-- **Reuse, don't reinvent:** the alert objects already exist in `src/driverisk/serving/schemas.py` (`Alert`, `AlertMessage`, `RiskySegment`), and `scripts/mock_server.py` + `dashboard/index.html` already consume them. Make the predictor an interface that loads a trained checkpoint if one is present but falls back to a trivial stub otherwise, so you are **not blocked** on model artifacts (checkpoints live in the git-ignored `models/`). The skeleton is the deliverable, not accuracy.
-- **Done when:** it replays a processed trip end-to-end and produces a stream of contract-valid alert objects (validated against `serving/schemas.py`), with a unit test on a tiny fixture trip.
+**Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay` — ✅ **done, merged 2026-12-27**
+- **Delivered (task P3-D1):** the inference / replay engine in `src/driverisk/inference/`. It slides the contract's 5-second window along a processed trip, runs a predictor on each window, and sends status, alert, degraded and recovered messages at real-time or faster speed. It loads a `CrossAttentionFusion` checkpoint from `models/` if there is one and otherwise uses a simple stub predictor.
+- **Using it:** `uv run python scripts/replay_trip.py <trip.parquet> --speed 10` (`--speed inf` for no waiting, `--alerts-only` for alerts only).
+- **Checked on real data:** all 105 processed trips (40 UAH, 65 DMD) replay to the end, every message is valid against `serving/schemas.py`, and the windows are identical to those of `WindowDataset`.
+- **Limits:** the alerts come from the stub, not a trained model, so they are not accurate (it calls 3,001 of 4,699 normal DMD windows distracted). It can raise an alert every second, because limiting repeated alerts is a later task (P4-C4). The dashboard still shows the scripted demo.
+
+**Gautam — Replay engine fixes + live dashboard (assigned 2026-12-27).** Branch `feat/d-live-dashboard`
+- **Part 1, three fixes in `src/driverisk/inference/`, each with a test:**
+  1. `load_predictor()` crashes when the file it finds in `models/` is damaged or belongs to another model (for example a B2/B3 checkpoint). When it found the file by itself, log a warning and use the stub. When the user passed `--checkpoint`, stop with a clear error.
+  2. A trained model needs the normalization values from its training. Save `NormStats` inside the checkpoint, load and use them automatically, and warn when they are missing. The stub must keep getting values that are not normalized.
+  3. Set an alert's `degraded` to true when the camera or motion data is missing in any part of the window, not only in all of it (`docs/05_api_contract.md` section 3.4).
+- **Part 2, live dashboard (task P3-D2):** connect `ReplayEngine.replay_async` to the WebSocket `/v1/trips/{trip_id}/stream`, so that `POST /v1/replay` plays the requested processed trip at the requested speed, and let the user start such a replay from `dashboard/index.html`.
+- **Rules:** keep the scripted demo as it is, because it must work without any data. Accept only the ids of trips that exist in `data/processed/`, never a file path from the request, and answer an unknown id with a clear 404. If `serving/schemas.py` or an endpoint changes, update `docs/05_api_contract.md` and the OpenAPI snapshot in the same PR.
+- **Done when:** a real processed trip plays live on the dashboard, the page says that the alerts come from the stub, the scripted demo still works, and tests cover the replay stream (on a small fixture trip) and the unknown-id case.
 
 Fusion / personalization / forecasting (workstream C) is currently unassigned; see `docs/07_phase_task_breakdown.md`.
 
