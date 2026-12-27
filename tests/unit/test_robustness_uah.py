@@ -1,8 +1,13 @@
+import csv
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
+
+from driverisk.data import schema as S
 
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "run_robustness_uah.py"
 
@@ -21,10 +26,34 @@ SPEC.loader.exec_module(A3)
 
 def test_summarize_results():
     rows = [
-        {"seed": 0, "fold": 1, "condition": "clean", "fraction": None, "macro_f1": 0.6},
-        {"seed": 0, "fold": 2, "condition": "clean", "fraction": None, "macro_f1": 0.8},
-        {"seed": 1, "fold": 1, "condition": "clean", "fraction": None, "macro_f1": 0.7},
-        {"seed": 1, "fold": 2, "condition": "clean", "fraction": None, "macro_f1": 0.9},
+        {
+            "seed": 0,
+            "fold": 1,
+            "condition": "clean",
+            "fraction": None,
+            "macro_f1": 0.6,
+        },
+        {
+            "seed": 0,
+            "fold": 2,
+            "condition": "clean",
+            "fraction": None,
+            "macro_f1": 0.8,
+        },
+        {
+            "seed": 1,
+            "fold": 1,
+            "condition": "clean",
+            "fraction": None,
+            "macro_f1": 0.7,
+        },
+        {
+            "seed": 1,
+            "fold": 2,
+            "condition": "clean",
+            "fraction": None,
+            "macro_f1": 0.9,
+        },
     ]
 
     result = A3.summarize_results(rows)[("clean", None)]
@@ -111,62 +140,218 @@ def test_load_experiment_configs_rejects_mismatched_dataset(monkeypatch):
         A3.load_experiment_configs()
 
 
-def test_tiny_end_to_end_run(monkeypatch):
-    """Exercise experiment orchestration using artificial data."""
+# --------------------------------------------------
+# Synthetic dataset and real end-to-end test
+# --------------------------------------------------
 
-    fake_fold = {"fold": 1, "test": "D1"}
 
-    monkeypatch.setattr(
-        A3,
-        "load_lodo_folds",
-        lambda cfg: ([Path("fake_clean")], Path("fake_splits.json"), [fake_fold]),
+def _create_tiny_dataset(root: Path, degraded: bool = False) -> None:
+    """Create synthetic trips for real LODO training and evaluation."""
+
+    root.mkdir(parents=True, exist_ok=True)
+    manifest_rows = []
+
+    for split, driver_id in [
+        ("train", "d01"),
+        ("val", "d02"),
+        ("test", "d03"),
+    ]:
+        trip_id = f"own_{driver_id}_20261225_01"
+        n_steps = 100
+
+        t = np.arange(n_steps, dtype=np.float32) * S.STEP_S
+
+        y_cls = np.zeros(n_steps, dtype=np.int8)
+        y_cls[50:] = 1
+
+        x_v = np.zeros((n_steps, S.DV), dtype=np.float32)
+        x_m = np.zeros((n_steps, S.DM), dtype=np.float32)
+
+        for feature in range(S.DM):
+            x_m[:, feature] = np.sin(t * (feature + 1) * 0.2) + y_cls.astype(np.float32) * 0.5
+
+        if degraded:
+            x_m[:, 0] += 0.25
+
+        data = {
+            S.COL_T: t,
+            **{column: x_v[:, index] for index, column in enumerate(S.VISION_COLUMNS)},
+            **{column: x_m[:, index] for index, column in enumerate(S.MOTION_COLUMNS)},
+            S.COL_MASK_V: np.ones(n_steps, dtype=bool),
+            S.COL_MASK_M: np.ones(n_steps, dtype=bool),
+            S.COL_Y_CLS: y_cls,
+            S.COL_CONTRACT: [S.CONTRACT_VERSION] * n_steps,
+        }
+
+        files = S.trip_files(trip_id)
+
+        pd.DataFrame(data).to_parquet(
+            root / files["parquet"],
+            index=False,
+        )
+
+        (root / files["events"]).write_text(
+            "[]",
+            encoding="utf-8",
+        )
+
+        (root / files["meta"]).write_text(
+            json.dumps({"events_annotated": False}),
+            encoding="utf-8",
+        )
+
+        manifest_rows.append(
+            {
+                "trip_id": trip_id,
+                "dataset": "own",
+                "driver_id": driver_id,
+                "pairing": "motion_only",
+                "duration_s": float(n_steps * S.STEP_S),
+                "n_steps": n_steps,
+                "behavior_tag": "synthetic",
+                "road_type": "synthetic",
+                "vehicle_id": "synthetic",
+                "split": split,
+                "source_version": "test",
+                "contract_version": S.CONTRACT_VERSION,
+            }
+        )
+
+    pd.DataFrame(manifest_rows).to_csv(
+        root / "manifest.csv",
+        index=False,
     )
 
-    monkeypatch.setattr(
-        A3,
-        "validate_degradation_directories",
-        lambda cfg: {"noise": Path("fake_noise")},
-    )
 
-    def fake_run_one_fold(*args, **kwargs):
-        return [
-            {
-                "seed": 0,
-                "fold": 1,
-                "condition": "clean",
-                "fraction": None,
-                "macro_f1": 0.7,
-            },
-            {
-                "seed": 0,
-                "fold": 1,
-                "condition": "noise",
-                "fraction": None,
-                "macro_f1": 0.65,
-            },
-        ]
+def test_tiny_end_to_end_run(tmp_path):
+    """Run actual B2 training and robustness evaluation on synthetic trips."""
 
-    monkeypatch.setattr(A3, "run_one_fold", fake_run_one_fold)
+    clean_dir = tmp_path / "clean"
+    degraded_dir = tmp_path / "degraded"
+
+    _create_tiny_dataset(clean_dir)
+    _create_tiny_dataset(degraded_dir, degraded=True)
+
+    fold = {
+        "fold": 0,
+        "train": ["own:d01"],
+        "val": "own:d02",
+        "test": "own:d03",
+    }
 
     robustness_cfg = {
-        "training": {"seeds": [0]},
+        "missing_steps": {
+            "fractions": [0.0],
+            "seed": 42,
+        },
     }
 
     baseline_cfg = {
-        "classes": ["normal"],
+        "b2": {
+            "hidden": 4,
+            "layers": 1,
+            "dropout": 0.0,
+            "epochs": 1,
+            "patience": 1,
+            "batch_size": 4,
+            "lr": 0.001,
+            "weight_decay": 0.0,
+        },
     }
 
-    monkeypatch.setattr(
-        A3.S,
-        "CLASS_TO_ID",
-        {"normal": 0},
+    rows = A3.run_one_fold(
+        seed=42,
+        fold=fold,
+        clean_dirs=[clean_dir],
+        degradation_dirs={
+            "synthetic": [
+                {
+                    "name": "synthetic_degraded",
+                    "directory": degraded_dir,
+                    "level": 0.25,
+                    "axis": None,
+                }
+            ],
+        },
+        robustness_cfg=robustness_cfg,
+        baseline_cfg=baseline_cfg,
+        classes=[0, 1],
     )
 
-    rows = A3.run_experiment(robustness_cfg, baseline_cfg)
+    conditions = {row["condition"] for row in rows}
 
-    assert len(rows) == 2
-    assert rows[0]["condition"] == "clean"
-    assert rows[1]["condition"] == "noise"
+    assert conditions == {
+        "clean",
+        "missing_steps",
+        "synthetic_degraded",
+    }
+    assert len(rows) == 3
+
+    for row in rows:
+        assert 0.0 <= row["macro_f1"] <= 1.0
+
+    clean_score = next(row["macro_f1"] for row in rows if row["condition"] == "clean")
+
+    zero_missing_score = next(
+        row["macro_f1"] for row in rows if row["condition"] == "missing_steps"
+    )
+
+    assert zero_missing_score == pytest.approx(
+        clean_score,
+        abs=1e-7,
+    )
+
+
+# --------------------------------------------------
+# Summary CSV regression test
+# --------------------------------------------------
+
+
+def test_save_summary_csv_preserves_existing_a3_results(tmp_path):
+    """Verify summary generation against the existing A3 summary."""
+
+    repo_root = Path(__file__).resolve().parents[2]
+    results_path = repo_root / "experiments" / "ablations" / "A3_results.csv"
+    expected_path = repo_root / "experiments" / "ablations" / "A3_summary.csv"
+
+    with results_path.open(encoding="utf-8", newline="") as file:
+        raw_rows = list(csv.DictReader(file))
+
+    rows = []
+    for raw in raw_rows:
+        rows.append(
+            {
+                "seed": int(raw["seed"]),
+                "fold": int(raw["fold"]),
+                "condition": raw["condition"],
+                "fraction": float(raw["fraction"]) if raw["fraction"] else None,
+                "degradation": raw["degradation"] or None,
+                "level": float(raw["level"]) if raw["level"] else None,
+                "axis": raw["axis"] or None,
+                "macro_f1": float(raw["macro_f1"]),
+            }
+        )
+
+    summary = A3.summarize_results(rows)
+    generated_path = tmp_path / "A3_summary.csv"
+    A3.save_summary_csv(rows, summary, generated_path)
+
+    with expected_path.open(encoding="utf-8", newline="") as file:
+        expected = list(csv.DictReader(file))
+
+    with generated_path.open(encoding="utf-8", newline="") as file:
+        generated = list(csv.DictReader(file))
+
+    assert len(expected) == 24
+    assert len(generated) == 24
+
+    def sort_key(row):
+        return (row["Condition"], row["Fraction"])
+
+    generated_sorted = sorted(generated, key=sort_key)
+    expected_sorted = sorted(expected, key=sort_key)
+
+    assert generated_sorted == expected_sorted
 
 
 # --------------------------------------------------
@@ -283,6 +468,7 @@ def test_validate_degradation_directories_success(
 
     noise_dir = processed_dir / "uah_noise20"
     noise_dir.mkdir(parents=True)
+
     (noise_dir / "manifest.csv").write_text(
         "trip_id\ntrip_001\n",
         encoding="utf-8",
@@ -290,6 +476,7 @@ def test_validate_degradation_directories_success(
 
     rotation_dir = processed_dir / "uah_rot_x15"
     rotation_dir.mkdir(parents=True)
+
     (rotation_dir / "manifest.csv").write_text(
         "trip_id\ntrip_001\n",
         encoding="utf-8",
