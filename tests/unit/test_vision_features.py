@@ -340,8 +340,8 @@ def test_calibrate_ear_bimodal_weighted() -> None:
     cal = V.calibrate_ear_threshold(ears)
     assert cal.is_calibrated and cal.source == "driver_calibrated"
     assert cal.method == "bimodal_weighted" and cal.reason == "ok"
-    # Asymmetric placement: 0.06 + 0.42 * (0.32 - 0.06) = 0.1692
-    assert cal.threshold == pytest.approx(0.1692, abs=0.015)
+    # Asymmetric placement: 0.06 + 0.35 * (0.32 - 0.06) = 0.151
+    assert cal.threshold == pytest.approx(0.151, abs=0.015)
     assert cal.threshold_override == cal.threshold
     assert cal.n_valid == 500
     assert cal.ear_open == pytest.approx(0.32, abs=0.015)
@@ -427,8 +427,8 @@ def test_calibrate_ear_handles_invalid_and_insufficient_inputs() -> None:
     mixed = np.concatenate([valid, bad])
     c_mixed = V.calibrate_ear_threshold(mixed)
     assert c_mixed.is_calibrated and c_mixed.method == "bimodal_weighted"
-    # 0.06 + 0.42 * (0.30 - 0.06) = 0.1608
-    assert c_mixed.n_valid == 60 and c_mixed.threshold == pytest.approx(0.1608)
+    # 0.06 + 0.35 * (0.30 - 0.06) = 0.144
+    assert c_mixed.n_valid == 60 and c_mixed.threshold == pytest.approx(0.144)
 
 
 def test_calibrate_ear_fallback_keeps_global_default_meta() -> None:
@@ -471,7 +471,7 @@ def test_calibrate_driver_ear_respects_image_aspect_ratio() -> None:
     assert cal.is_calibrated and cal.method == "bimodal_weighted"
     assert cal.ear_open == pytest.approx(0.30, abs=1e-5)
     assert cal.ear_closed == pytest.approx(0.06, abs=1e-5)
-    assert cal.threshold == pytest.approx(0.1608, abs=1e-5)
+    assert cal.threshold == pytest.approx(0.144, abs=1e-5)
 
 
 def test_calibrate_ear_clamps_extreme_thresholds() -> None:

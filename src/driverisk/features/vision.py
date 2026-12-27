@@ -293,7 +293,7 @@ _DEFAULT_EAR_CAL: dict[str, float | int] = {
     "min_gap": 0.08,
     "min_ashman_d": 4.0,
     "max_closed_open_ratio": 0.60,
-    "bimodal_alpha": 0.42,
+    "bimodal_alpha": 0.35,
     "min_open_ear": 0.12,
     "max_open_iqr": 0.115,
     "max_open_upper_spread": 0.04,

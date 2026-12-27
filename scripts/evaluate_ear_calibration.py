@@ -54,10 +54,18 @@ def load_cached_sessions(
     dmd_root: Path,
     dmd_cache: Path,
     cfg: dict[str, Any],
+    *,
+    include_all_sessions: bool = False,
 ) -> list[CachedSession]:
-    """Load all cached DMD sessions with per-frame EAR and ground-truth eye state."""
+    """Load cached DMD sessions with per-frame EAR and ground-truth eye state.
+
+    By default (`include_all_sessions=False`), only drowsiness sessions whose stem
+    contains `"s5"` are loaded.
+    """
     sessions: list[CachedSession] = []
     for s in T.find_sessions(dmd_root):
+        if not include_all_sessions and "s5" not in s.stem:
+            continue
         path = T.cache_path(dmd_cache, s.stem)
         if not path.is_file():
             continue
@@ -559,14 +567,28 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dmd-root", type=Path, default=data_dir() / "raw" / "dmd")
     ap.add_argument("--dmd-cache", type=Path, default=data_dir() / "interim" / "dmd")
+    ap.add_argument(
+        "--all-sessions",
+        action="store_true",
+        help="evaluate all cached DMD sessions (default: drowsiness 's5' sessions only)",
+    )
     args = ap.parse_args(argv)
 
     if not args.dmd_root.is_dir() or not args.dmd_cache.is_dir():
         print(f"DMD data not found under {args.dmd_root} / {args.dmd_cache}")
         return 1
 
+    mode_desc = (
+        "all cached sessions (--all-sessions)"
+        if args.all_sessions
+        else "drowsiness 's5' sessions only (default; pass --all-sessions for all)"
+    )
+    print(f"Session selection mode: {mode_desc}")
+
     cfg = V.load_vision_config()
-    sessions = load_cached_sessions(args.dmd_root, args.dmd_cache, cfg)
+    sessions = load_cached_sessions(
+        args.dmd_root, args.dmd_cache, cfg, include_all_sessions=args.all_sessions
+    )
     if not sessions:
         print(f"No cached DMD sessions found in {args.dmd_cache}")
         return 1
