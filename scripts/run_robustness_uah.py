@@ -203,6 +203,65 @@ def save_results_csv(
         writer.writerows(rows)
 
 
+def save_summary_csv(
+    rows: list[dict[str, Any]],
+    summary: dict[tuple[str, float | None], dict[str, float]],
+    output_path: Path,
+) -> None:
+    """Save aggregated results using the A3 summary CSV schema."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fieldnames = [
+        "Condition",
+        "Degradation",
+        "Level",
+        "Axis",
+        "Fraction",
+        "Seeds",
+        "FoldsPerSeed",
+        "Mean",
+        "Std",
+    ]
+
+    summary_rows = []
+
+    for (condition, fraction), stats in summary.items():
+        matching = [
+            row for row in rows if (row["condition"], row["fraction"]) == (condition, fraction)
+        ]
+
+        seeds = sorted({int(row["seed"]) for row in matching})
+        first_seed = seeds[0]
+        folds_per_seed = len(
+            {int(row["fold"]) for row in matching if int(row["seed"]) == first_seed}
+        )
+
+        metadata = matching[0]
+
+        summary_rows.append(
+            {
+                "Condition": condition,
+                "Degradation": metadata["degradation"] or "",
+                "Level": metadata["level"] if metadata["level"] is not None else "",
+                "Axis": metadata["axis"] or "",
+                "Fraction": fraction if fraction is not None else "",
+                "Seeds": len(seeds),
+                "FoldsPerSeed": folds_per_seed,
+                "Mean": f"{stats['mean']:.4f}".rstrip("0").rstrip("."),
+                "Std": f"{stats['std']:.4f}".rstrip("0").rstrip("."),
+            }
+        )
+
+    with output_path.open(
+        "w",
+        newline="",
+        encoding="utf-8",
+    ) as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(summary_rows)
+
+
 def plot_missing_steps(
     rows: list[dict[str, Any]],
     output_path: Path,
@@ -650,11 +709,17 @@ def main() -> None:
     output_dir = experiments_dir() / "ablations"
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # Save individual fold and seed results.
     results_path = output_dir / "A3_results.csv"
     save_results_csv(rows, results_path)
 
-    missing_cfg = robustness_cfg["missing_steps"]
+    # Save aggregated summary results.
+    summary = summarize_results(rows)
+    summary_path = output_dir / "A3_summary.csv"
+    save_summary_csv(rows, summary, summary_path)
 
+    # Plot missing-step robustness.
+    missing_cfg = robustness_cfg["missing_steps"]
     plot_missing_steps(
         rows,
         output_dir / "A3_missing_steps.png",
@@ -680,6 +745,7 @@ def main() -> None:
 
     log.info("Experiment completed.")
     log.info("Results saved to %s", results_path)
+    log.info("Summary saved to %s", summary_path)
 
 
 if __name__ == "__main__":
