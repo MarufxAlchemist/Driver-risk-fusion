@@ -46,7 +46,8 @@ Maruf built everything up to the handover. Continuing work is split below.
 
 | Member | Task | Branch | Status |
 |---|---|---|---|
-| Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ⏳ assigned |
+| Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ✅ done, merged 2026-12-27 |
+| Anuja (A) | Camera degradation simulators | `feat/a-degrade-vision` | ⏳ assigned |
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
 | Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
 | Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | ⏳ assigned |
@@ -54,11 +55,16 @@ Maruf built everything up to the handover. Continuing work is split below.
 
 **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
 
-**Anuja — Vision (workstream A).** Branch `feat/a-ear-calibration`
-- **Task:** per-driver EAR calibration routine (tasks P1-A2 / P4-A1). `src/driverisk/features/vision.py` already accepts a per-driver `ear_threshold`; write the routine that estimates each driver's own threshold from an enrollment window of their frames (the open-vs-closed EAR separation) and feeds it in.
-- **Why:** the single global threshold (0.15) tops out at eye-closed F1 **0.943** across the 13 DMD drowsiness drivers, held down by two whose eyes differ (gB/7, gE/29). Per-driver thresholds should beat that.
-- **Done when:** eye-closed F1 on the DMD drowsiness drivers beats 0.943, with a unit test; the frozen data contract is unchanged.
-- **Stretch:** B5 (2D-CNN + LSTM) on a DMD clip subset (P2-A2) — note this needs re-downloading DMD face videos (they were trimmed to save disk; only landmark caches remain).
+**Anuja — Vision (workstream A).** Branch `feat/a-ear-calibration` — ✅ **done, merged 2026-12-27**
+- **Delivered (tasks P1-A2 / P4-A1):** `calibrate_driver_ear` in `src/driverisk/features/vision.py` estimates a driver's own eye-closed threshold from an unlabelled enrollment window and falls back to the global 0.15 when the data is unclear. Settings in `configs/vision.yaml`, script `scripts/evaluate_ear_calibration.py`, report `experiments/ear_calibration.md`.
+- **Results (eye-closed F1, 16 drowsiness sessions, 13 drivers):** 0.946 → 0.957 with 20% enrollment, 0.947 → 0.957 with 30%, 0.942 → 0.945 with 50%; across sessions 0.934 → 0.931 (3 drivers). Most of the gain comes from one driver, gE/29.
+- **Limits:** two settings were tuned on these same drivers. When enrollment also includes distraction sessions, the average per driver drops (section 8 of the report). No processing script uses the calibration yet, so the B3 results are unchanged.
+
+**Anuja — Camera degradation (assigned 2026-12-27).** Branch `feat/a-degrade-vision`
+- **Task (P3-A2):** write `src/driverisk/evaluation/degrade_vision.py`, the camera version of Tanishq's `degrade_motion.py`. Three functions: occlusion (a share of frames becomes face-not-found, random or in one continuous block), landmark jitter, and a low-light proxy (lower `face_conf` and random lost detections). See `docs/04_experiment_protocol.md` section 3.4.
+- **Why:** the robustness study (A3) has only motion curves. The camera and fusion curves need these functions first.
+- **How:** degrade the cached landmarks **before** feature extraction, so EAR, PERCLOS and head pose change the way they would with a bad camera. The exception is `face_conf`, which is computed during extraction and has to be lowered there or after it. Connect the functions to `scripts/process_dmd.py` as optional flags that are off by default, with a seed. Never change the input arrays, and always write degraded trips to a separate `--out` folder.
+- **Done when:** unit tests cover each function (including same seed, same result, and level 0 changes nothing), trips made without the flags are identical to before, and `experiments/vision_degradation.md` shows how face-visible share and eye-closed F1 change at three or more levels of each degradation. The 16 drowsiness sessions are enough; no videos or model training are needed.
 
 **Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion` — ✅ **done, merged 2026-12-24**
 - **Delivered (task P3-B1):** `src/driverisk/evaluation/degrade_motion.py` with IMU axis rotation ("phone moved"), noise, and random or continuous sample loss. They run on the raw accelerometer before feature extraction, through `scripts/process_uah.py` (`--rotation-deg`, `--snr-db`, `--drop-fraction`), are off by default, and are covered by unit tests.

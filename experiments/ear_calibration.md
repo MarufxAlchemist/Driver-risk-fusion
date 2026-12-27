@@ -108,3 +108,20 @@ Enroll on Session 1 (unlabeled), evaluate on Session 2 for the 3 two-session dri
 2. **`gB/7` fallback behavior:** Across all three chronological splits (`20%`, `30%`, `50%`), `gB/7` has an ambiguous/noisy enrollment distribution (weak Otsu separation `Ashman's D < 4.0` and wide spread `IQR > 0.115` / `upper_spread > 0.04`), so calibration safely falls back to **`global_default` (`0.150`)** with `reason = "ambiguous_distribution"` (`dF1 = 0.000`).
 3. **50% chronological & cross-session trade-offs:** With `bimodal_alpha = 0.35`, drivers whose closed-eye median sits near `0.03-0.05` (`gA/5`, `gF/23`, `gZ/37`) receive lower thresholds (`0.117-0.131`), trading recall on partial closures (`-0.015` to `-0.033` F1). Cross-session performance does not consistently improve (`3` drivers): `gB/10` improves (`0.945 -> 0.950`, `+0.006`), `gZ/33` matches `0.15` (`0.907 -> 0.907`, `+0.000`), and `gF/23` regresses (`0.955 -> 0.940`, `-0.015`), leaving cross-session pooled F1 at `0.9310` vs `0.9335` (`-0.0026`).
 4. **Validation scope:** `max_open_iqr: 0.115` and `max_open_upper_spread: 0.04` were chosen using these 13 DMD `s5` drivers and have not yet been validated on independent datasets or own recordings.
+
+---
+
+## 8. All Cached Sessions (Drowsiness + Distraction)
+
+Added at review (2026-12-27) with `--all-sessions` on the full cache: 65 sessions, 14 drivers. Enrollment now also includes distraction sessions, which have no eye-state labels, so the scored frames differ from sections 2-6 and the two sets of numbers must not be compared directly.
+
+| Setting | Eval Frames (`Closed`) | Global `0.15` Pooled F1 | Calibrated Pooled F1 | Pooled `dF1` | Global Macro-F1 | Calibrated Macro-F1 | Macro `dF1` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 20% Chronological (13 scored drivers) | 56,824 (7,801) | 0.9426 | 0.9465 | +0.0039 | 0.9447 | 0.9321 | -0.0126 |
+| 30% Chronological (12 scored drivers) | 55,856 (7,633) | 0.9422 | 0.9441 | +0.0020 | 0.9432 | 0.9287 | -0.0145 |
+| 50% Chronological (12 scored drivers) | 55,783 (7,633) | 0.9422 | 0.9487 | +0.0065 | 0.9432 | 0.9399 | -0.0033 |
+| Cross-Session (`gE/29`, `gZ/36` only) | 6,924 (1,326) | 0.8914 | 0.9614 | +0.0700 | -- | -- | -- |
+
+- The pooled score still improves slightly, again because of `gE/29` (`0.861 -> 0.961` at 30%), but the average per driver gets worse.
+- The largest loss is `gC/13` (`0.954 -> 0.755` at 30%): its threshold rises to `0.207` and precision falls from `0.912` to `0.607`. `gB/6` (`0.974 -> 0.931`) and `gB/7` (`0.750 -> 0.719`) also lose. `gB/7` passes the reliability check here and is calibrated instead of falling back.
+- The threshold therefore depends on what the driver does during enrollment. Before it is used in the app, the enrollment activity should be fixed and tested.
