@@ -1,0 +1,26 @@
+version: 0.1-proposal
+
+harsh_accel:
+  acc_long_min_mps2: 0.75
+  min_duration_s: 0.3
+  merge_gap_s: 1.0
+  min_speed_mps: 0.0
+
+harsh_brake:
+  acc_long_max_mps2: -1.0
+  min_duration_s: 0.3
+  merge_gap_s: 1.0
+  min_speed_mps: 0.0
+
+sharp_turn:
+  abs_acc_lat_min_mps2: 1.0
+  min_duration_s: 0.5
+  merge_gap_s: 1.0
+  min_speed_mps: 3.0
+
+lane_weave:
+  enter_abs_offset_m: 0.5
+  exit_abs_offset_m: 0.25
+  min_excursions: 3
+  max_gap_s: 4.0
+  min_speed_mps: 5.0

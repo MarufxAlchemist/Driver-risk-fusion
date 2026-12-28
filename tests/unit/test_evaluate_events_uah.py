@@ -23,6 +23,7 @@ MIN_SPEED_MPS = EVALUATOR.MIN_SPEED_MPS
 _maximum_matching = EVALUATOR._maximum_matching
 eligible_segments = EVALUATOR.eligible_segments
 score_events = EVALUATOR.score_events
+tune_threshold = EVALUATOR.tune_threshold
 
 
 def _event(kind: str, onset: float, **extra) -> dict:
@@ -160,3 +161,47 @@ def test_no_logged_period_returns_no_segments() -> None:
     )
 
     assert eligible_segments(frame, []) == []
+
+
+def test_tune_threshold_selects_best_candidate_and_passes_levels(
+    monkeypatch,
+) -> None:
+    candidates = EVALUATOR.THRESHOLD_CANDIDATES["harsh_brake"]
+    evaluated = []
+    levels = {2, 3}
+
+    def fake_set_threshold(cfg, kind, value):
+        cfg["test_threshold"] = value
+
+    def fake_aggregate_kind(
+        trips,
+        cfg,
+        kind,
+        levels_to_score=None,
+    ):
+        value = cfg["test_threshold"]
+        evaluated.append((value, levels_to_score))
+
+        f1 = 0.9 if value == candidates[-1] else 0.1
+
+        return {
+            "f1": f1,
+            "precision": 0.5,
+        }
+
+    monkeypatch.setattr(EVALUATOR, "set_threshold", fake_set_threshold)
+    monkeypatch.setattr(EVALUATOR, "aggregate_kind", fake_aggregate_kind)
+
+    best_value, best_score = tune_threshold(
+        train_trips=[],
+        base_cfg={},
+        kind="harsh_brake",
+        levels_to_score=levels,
+    )
+
+    assert len(evaluated) == len(candidates)
+    assert [value for value, _ in evaluated] == candidates
+    assert all(scored_levels == levels for _, scored_levels in evaluated)
+
+    assert best_value == candidates[-1]
+    assert best_score["f1"] == 0.9

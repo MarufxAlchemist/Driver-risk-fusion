@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 from pathlib import Path
@@ -12,15 +13,54 @@ import pandas as pd
 
 from driverisk.data import schema as S
 from driverisk.features.events import detect_events, load_event_config
+from driverisk.utils.paths import data_dir
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data" / "processed" / "uah"
+DATA_DIR = data_dir() / "processed" / "uah"
+
 EVENT_TYPES = ("harsh_brake", "harsh_accel", "sharp_turn")
+
+SEVERE_LEVELS = {2, 3}
+MIN_SEVERE_ACCEL_ANNOTATIONS = 10
+
 THRESHOLD_CANDIDATES = {
-    "harsh_brake": [-0.25, -0.5, -0.75, -1.0, -1.25, -1.5, -2.0, -2.5, -3.0],
-    "harsh_accel": [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5],
-    "sharp_turn": [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5],
+    "harsh_brake": [
+        -0.8,
+        -0.9,
+        -1.0,
+        -1.1,
+        -1.2,
+        -1.3,
+        -1.4,
+        -1.5,
+        -1.6,
+        -1.7,
+        -1.8,
+        -1.9,
+        -2.0,
+    ],
+    "harsh_accel": [
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9,
+        1.0,
+        1.1,
+        1.2,
+    ],
+    "sharp_turn": [
+        0.25,
+        0.5,
+        0.75,
+        1.0,
+        1.25,
+        1.5,
+        2.0,
+        2.5,
+    ],
 }
+
 MIN_SPEED_MPS = 50.0 / 3.6
 MATCH_TOLERANCE_S = 1.0
 
@@ -31,6 +71,7 @@ def load_uah_trips() -> list[dict[str, Any]]:
         DATA_DIR / "manifest.csv",
         dtype={"trip_id": str, "driver_id": str},
     )
+
     trips = []
 
     for _, row in manifest.iterrows():
@@ -41,7 +82,9 @@ def load_uah_trips() -> list[dict[str, Any]]:
         files = S.trip_files(trip_id)
 
         frame = pd.read_parquet(DATA_DIR / files["parquet"])
+
         events = json.loads((DATA_DIR / files["events"]).read_text(encoding="utf-8"))
+
         meta = json.loads((DATA_DIR / files["meta"]).read_text(encoding="utf-8"))
 
         trips.append(
@@ -62,7 +105,7 @@ def eligible_segments(
     frame: pd.DataFrame,
     logged_segments: list[list[float]],
 ) -> list[pd.DataFrame]:
-    """Return contiguous eligible segments; never merge across unobserved periods."""
+    """Return contiguous eligible segments without merging unobserved periods."""
     t = frame[S.COL_T].to_numpy(dtype=float)
     speed = frame[S.MOTION_PREFIX + "speed"].to_numpy(dtype=float)
     mask = frame[S.COL_MASK_M].to_numpy(dtype=bool)
@@ -70,6 +113,7 @@ def eligible_segments(
     eligible = mask & np.isfinite(speed) & (speed >= MIN_SPEED_MPS)
 
     in_logged_period = np.zeros(len(frame), dtype=bool)
+
     for start, end in logged_segments:
         in_logged_period |= (t >= start) & (t <= end)
 
@@ -79,7 +123,6 @@ def eligible_segments(
     if not len(indices):
         return []
 
-    # Split at missing/ineligible rows and at timestamp discontinuities.
     breaks = np.flatnonzero((np.diff(indices) != 1) | (np.diff(t[indices]) > 1.5 * S.STEP_S)) + 1
 
     return [frame.iloc[group].copy() for group in np.split(indices, breaks) if len(group)]
@@ -91,19 +134,23 @@ def detect_trip_events(
 ) -> list[dict[str, Any]]:
     """Run the existing detector separately on eligible segments."""
     segments = trip["meta"].get("inertial_events", {}).get("logged_segments_s", [])
+
     detections = []
 
     for segment in eligible_segments(trip["frame"], segments):
         detections.extend(detect_events(segment, cfg))
 
-    return sorted(detections, key=lambda e: (e["onset_s"], e["type"]))
+    return sorted(
+        detections,
+        key=lambda event: (event["onset_s"], event["type"]),
+    )
 
 
 def _maximum_matching(
     detections: list[dict[str, Any]],
     annotations: list[dict[str, Any]],
 ) -> list[tuple[int, int]]:
-    """Maximum-cardinality one-to-one matching within the onset tolerance."""
+    """Maximum-cardinality one-to-one matching within onset tolerance."""
     edges = [
         [
             j
@@ -115,10 +162,14 @@ def _maximum_matching(
 
     annotation_owner: dict[int, int] = {}
 
-    def assign(detection_index: int, visited: set[int]) -> bool:
+    def assign(
+        detection_index: int,
+        visited: set[int],
+    ) -> bool:
         for annotation_index in edges[detection_index]:
             if annotation_index in visited:
                 continue
+
             visited.add(annotation_index)
 
             if annotation_index not in annotation_owner or assign(
@@ -141,39 +192,50 @@ def _maximum_matching(
 def score_events(
     detections: list[dict[str, Any]],
     annotations: list[dict[str, Any]],
+    levels_to_score: set[int] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Score event types and annotation levels independently."""
+    """Score event types, optionally restricting annotations to selected levels."""
     results = {}
 
     for kind in EVENT_TYPES:
-        predicted = [e for e in detections if e["type"] == kind]
+        predicted = [event for event in detections if event["type"] == kind]
+
         actual = [
-            e for e in annotations if e["type"] == kind and float(e.get("speed_kmh", 0.0)) >= 50.0
+            event
+            for event in annotations
+            if event["type"] == kind
+            and float(event.get("speed_kmh", 0.0)) >= 50.0
+            and (levels_to_score is None or int(event.get("uah_level", 1)) in levels_to_score)
         ]
 
         matches = _maximum_matching(predicted, actual)
         matched_annotations = {j for _, j in matches}
 
         levels = {}
+
         for level in (1, 2, 3):
             level_indices = [
                 j for j, event in enumerate(actual) if int(event.get("uah_level", 1)) == level
             ]
+
             found = sum(j in matched_annotations for j in level_indices)
+
             total = len(level_indices)
-            missed = total - found
 
             levels[level] = {
                 "found": found,
-                "missed": missed,
+                "missed": total - found,
                 "total": total,
                 "recall": found / total if total else None,
             }
 
         extra = len(predicted) - len(matches)
         found_total = len(matches)
+
         precision = found_total / (found_total + extra) if found_total + extra else 0.0
+
         recall = found_total / len(actual) if actual else 0.0
+
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
         results[kind] = {
@@ -199,7 +261,14 @@ def evaluate_all(
             "found": 0,
             "missed": 0,
             "extra": 0,
-            "levels": {level: {"found": 0, "missed": 0, "total": 0} for level in (1, 2, 3)},
+            "levels": {
+                level: {
+                    "found": 0,
+                    "missed": 0,
+                    "total": 0,
+                }
+                for level in (1, 2, 3)
+            },
         }
         for kind in EVENT_TYPES
     }
@@ -209,23 +278,25 @@ def evaluate_all(
         result = score_events(detections, trip["annotations"])
 
         for kind in EVENT_TYPES:
-            totals[kind]["found"] += result[kind]["found"]
-            totals[kind]["missed"] += result[kind]["missed"]
-            totals[kind]["extra"] += result[kind]["extra"]
+            for key in ("found", "missed", "extra"):
+                totals[kind][key] += result[kind][key]
 
             for level in (1, 2, 3):
                 for key in ("found", "missed", "total"):
                     totals[kind]["levels"][level][key] += result[kind]["levels"][level][key]
 
-    for _kind, result in totals.items():
+    for result in totals.values():
         found = result["found"]
         missed = result["missed"]
         extra = result["extra"]
 
         result["precision"] = found / (found + extra) if found + extra else 0.0
+
         result["recall"] = found / (found + missed) if found + missed else 0.0
 
-        p, r = result["precision"], result["recall"]
+        p = result["precision"]
+        r = result["recall"]
+
         result["f1"] = 2 * p * r / (p + r) if p + r else 0.0
 
         for values in result["levels"].values():
@@ -238,14 +309,32 @@ def aggregate_kind(
     trips: list[dict[str, Any]],
     cfg: dict[str, Any],
     kind: str,
+    levels_to_score: set[int] | None = None,
 ) -> dict[str, Any]:
     """Aggregate one event type across trips without cross-trip matching."""
-    totals = {"found": 0, "missed": 0, "extra": 0}
-    level_totals = {level: {"found": 0, "missed": 0, "total": 0} for level in (1, 2, 3)}
+    totals = {
+        "found": 0,
+        "missed": 0,
+        "extra": 0,
+    }
+
+    level_totals = {
+        level: {
+            "found": 0,
+            "missed": 0,
+            "total": 0,
+        }
+        for level in (1, 2, 3)
+    }
 
     for trip in trips:
         detections = detect_trip_events(trip, cfg)
-        result = score_events(detections, trip["annotations"])[kind]
+
+        result = score_events(
+            detections,
+            trip["annotations"],
+            levels_to_score=levels_to_score,
+        )[kind]
 
         for key in totals:
             totals[key] += result[key]
@@ -259,12 +348,15 @@ def aggregate_kind(
     extra = totals["extra"]
 
     precision = found / (found + extra) if found + extra else 0.0
+
     recall = found / (found + missed) if found + missed else 0.0
+
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
     for level in (1, 2, 3):
         level_found = level_totals[level]["found"]
         level_total = level_totals[level]["total"]
+
         level_totals[level]["recall"] = level_found / level_total if level_total else None
 
     return {
@@ -276,14 +368,21 @@ def aggregate_kind(
     }
 
 
-def set_threshold(cfg: dict[str, Any], kind: str, value: float) -> None:
+def set_threshold(
+    cfg: dict[str, Any],
+    kind: str,
+    value: float,
+) -> None:
     """Change only the selected event type's amplitude threshold."""
     if kind == "harsh_brake":
         cfg[kind]["acc_long_max_mps2"] = value
+
     elif kind == "harsh_accel":
         cfg[kind]["acc_long_min_mps2"] = value
+
     elif kind == "sharp_turn":
         cfg[kind]["abs_acc_lat_min_mps2"] = value
+
     else:
         raise ValueError(f"Unsupported event type: {kind}")
 
@@ -292,6 +391,7 @@ def tune_threshold(
     train_trips: list[dict[str, Any]],
     base_cfg: dict[str, Any],
     kind: str,
+    levels_to_score: set[int] | None = None,
 ) -> tuple[float, dict[str, Any]]:
     """Choose the threshold with the best pooled training F1."""
     candidates = []
@@ -299,11 +399,16 @@ def tune_threshold(
     for value in THRESHOLD_CANDIDATES[kind]:
         cfg = copy.deepcopy(base_cfg)
         set_threshold(cfg, kind, value)
-        score = aggregate_kind(train_trips, cfg, kind)
+
+        score = aggregate_kind(
+            train_trips,
+            cfg,
+            kind,
+            levels_to_score=levels_to_score,
+        )
 
         candidates.append((value, score))
 
-    # Prefer higher precision when F1 ties; then prefer the stricter threshold.
     best_value, best_score = max(
         candidates,
         key=lambda item: (
@@ -331,15 +436,23 @@ def event_rates_by_behavior(
             continue
 
         logged_segments = trip["meta"]["inertial_events"]["logged_segments_s"]
-        segments = eligible_segments(trip["frame"], logged_segments)
+
+        segments = eligible_segments(
+            trip["frame"],
+            logged_segments,
+        )
 
         exposure_seconds = sum(len(segment) * S.STEP_S for segment in segments)
 
         detections = detect_trip_events(trip, cfg)
+
         event_count = sum(event["type"] == kind for event in detections)
 
         if behavior not in totals:
-            totals[behavior] = {"events": 0.0, "hours": 0.0}
+            totals[behavior] = {
+                "events": 0.0,
+                "hours": 0.0,
+            }
 
         totals[behavior]["events"] += event_count
         totals[behavior]["hours"] += exposure_seconds / 3600.0
@@ -348,6 +461,34 @@ def event_rates_by_behavior(
         values["events_per_hour"] = values["events"] / values["hours"] if values["hours"] else 0.0
 
     return totals
+
+
+def count_annotations(
+    trips: list[dict[str, Any]],
+    kind: str,
+    levels: set[int] | None = None,
+) -> int:
+    """Count eligible annotations for an event type."""
+    return sum(
+        1
+        for trip in trips
+        for event in trip["annotations"]
+        if event["type"] == kind
+        and float(event.get("speed_kmh", 0.0)) >= 50.0
+        and (levels is None or int(event.get("uah_level", 1)) in levels)
+    )
+
+
+def pooled_f1(
+    found: int,
+    missed: int,
+    extra: int,
+) -> float:
+    """Calculate F1 from pooled event counts."""
+    precision = found / (found + extra) if found + extra else 0.0
+    recall = found / (found + missed) if found + missed else 0.0
+
+    return 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
 
 def run_lodo(
@@ -360,21 +501,72 @@ def run_lodo(
 
     for kind in EVENT_TYPES:
         print(f"\n{'=' * 60}\nTUNING {kind}\n{'=' * 60}")
+
         results[kind] = []
 
-        for held_out in drivers:
-            train = [t for t in trips if t["driver_id"] != held_out]
-            test = [t for t in trips if t["driver_id"] == held_out]
+        severe_annotation_count = count_annotations(
+            trips,
+            kind,
+            levels=SEVERE_LEVELS,
+        )
 
-            threshold, train_score = tune_threshold(train, base_cfg, kind)
+        for held_out in drivers:
+            train = [trip for trip in trips if trip["driver_id"] != held_out]
+
+            test = [trip for trip in trips if trip["driver_id"] == held_out]
+
+            # Existing all-severity evaluation.
+            threshold, train_score = tune_threshold(
+                train,
+                base_cfg,
+                kind,
+            )
 
             test_cfg = copy.deepcopy(base_cfg)
             set_threshold(test_cfg, kind, threshold)
 
-            test_score = aggregate_kind(test, test_cfg, kind)
+            test_score = aggregate_kind(
+                test,
+                test_cfg,
+                kind,
+            )
 
-            # Calculate event rates BEFORE creating the fold.
-            rates = event_rates_by_behavior(test, test_cfg, kind)
+            rates = event_rates_by_behavior(
+                test,
+                test_cfg,
+                kind,
+            )
+
+            # Separate severity-focused evaluation.
+            severe_result = None
+
+            if kind != "harsh_accel" and severe_annotation_count > 0:
+                severe_threshold, severe_train_score = tune_threshold(
+                    train,
+                    base_cfg,
+                    kind,
+                    levels_to_score=SEVERE_LEVELS,
+                )
+
+                severe_cfg = copy.deepcopy(base_cfg)
+                set_threshold(
+                    severe_cfg,
+                    kind,
+                    severe_threshold,
+                )
+
+                severe_test_score = aggregate_kind(
+                    test,
+                    severe_cfg,
+                    kind,
+                    levels_to_score=SEVERE_LEVELS,
+                )
+
+                severe_result = {
+                    "threshold": severe_threshold,
+                    "train": severe_train_score,
+                    "test": severe_test_score,
+                }
 
             fold = {
                 "held_out_driver": held_out,
@@ -382,7 +574,9 @@ def run_lodo(
                 "train": train_score,
                 "test": test_score,
                 "event_rates": rates,
+                "levels_2_3": severe_result,
             }
+
             results[kind].append(fold)
 
             print(
@@ -396,6 +590,7 @@ def run_lodo(
 
             for level in (1, 2, 3):
                 level_score = test_score["levels"][level]
+
                 print(
                     f"    Level {level}: "
                     f"found={level_score['found']} | "
@@ -412,10 +607,16 @@ def run_lodo(
                     f"{values['events_per_hour']:.2f} events/hour"
                 )
 
-        # This section must be OUTSIDE the held_out loop.
+        # Pooled all-level event rates.
         pooled = {
-            "aggressive": {"events": 0.0, "hours": 0.0},
-            "normal": {"events": 0.0, "hours": 0.0},
+            "aggressive": {
+                "events": 0.0,
+                "hours": 0.0,
+            },
+            "normal": {
+                "events": 0.0,
+                "hours": 0.0,
+            },
         }
 
         for fold in results[kind]:
@@ -427,33 +628,117 @@ def run_lodo(
 
         for behavior, values in pooled.items():
             rate = values["events"] / values["hours"] if values["hours"] > 0 else 0.0
+
             print(
                 f"{behavior}: {values['events']:.0f} events / "
                 f"{values['hours']:.4f} hours = "
                 f"{rate:.2f} events/hour"
             )
 
+        # Separate pooled L2-L3 table.
+        print(f"\nLODO SEVERITY RESULTS: {kind.upper()} (LEVELS 2-3 ONLY)")
+
+        if kind == "harsh_accel":
+            print(
+                f"Insufficient data: only "
+                f"{severe_annotation_count} eligible L2-L3 "
+                "annotations across all drivers."
+            )
+            continue
+
+        if severe_annotation_count == 0:
+            print("No eligible L2-L3 annotations.")
+            continue
+
+        pooled_severe = {
+            "found": 0,
+            "missed": 0,
+            "extra": 0,
+        }
+
+        selected_thresholds = []
+
+        for fold in results[kind]:
+            severe = fold["levels_2_3"]
+
+            if severe is None:
+                continue
+
+            score = severe["test"]
+
+            for key in pooled_severe:
+                pooled_severe[key] += score[key]
+
+            selected_thresholds.append(severe["threshold"])
+
+            print(
+                f"{fold['held_out_driver']}: "
+                f"threshold={severe['threshold']:.2f} | "
+                f"F1={score['f1']:.3f} | "
+                f"found={score['found']} | "
+                f"missed={score['missed']} | "
+                f"extra={score['extra']}"
+            )
+
+        pooled_severe["f1"] = pooled_f1(
+            pooled_severe["found"],
+            pooled_severe["missed"],
+            pooled_severe["extra"],
+        )
+
+        print("\nPOOLED L2-L3 RESULTS")
+
+        print(
+            f"Found={pooled_severe['found']} | "
+            f"Missed={pooled_severe['missed']} | "
+            f"Extra={pooled_severe['extra']} | "
+            f"F1={pooled_severe['f1']:.3f}"
+        )
+
+        if selected_thresholds:
+            print(
+                "Selected thresholds by fold: "
+                + ", ".join(f"{value:.2f}" for value in selected_thresholds)
+            )
+
     return results
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    """Run baseline evaluation and leave-one-driver-out tuning."""
+    parser = argparse.ArgumentParser(description="Evaluate UAH motion-event detector thresholds.")
+
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help=("Event threshold YAML configuration. Defaults to configs/events.yaml."),
+    )
+
+    args = parser.parse_args(argv)
+
     trips = load_uah_trips()
-    cfg = load_event_config()
+    cfg = load_event_config(args.config)
 
     print(f"Loaded {len(trips)} UAH trips")
-    print(f"Drivers: {sorted({t['driver_id'] for t in trips})}")
+    print(f"Drivers: {sorted({trip['driver_id'] for trip in trips})}")
+
+    print(f"Configuration: {args.config if args.config else 'default configs/events.yaml'}")
 
     print("\nCURRENT THRESHOLD BASELINE")
+
     baseline = evaluate_all(trips, cfg)
 
     for kind, result in baseline.items():
         print(
             f"{kind}: found={result['found']}, "
-            f"missed={result['missed']}, extra={result['extra']}, "
+            f"missed={result['missed']}, "
+            f"extra={result['extra']}, "
             f"F1={result['f1']:.3f}"
         )
 
     print("\nLEAVE-ONE-DRIVER-OUT TUNING")
+
     run_lodo(trips, cfg)
 
 
