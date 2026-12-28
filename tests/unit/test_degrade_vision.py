@@ -203,3 +203,47 @@ def test_build_dmd_trip_clean_unchanged_and_degraded_validates(tmp_path) -> None
     assert deg.meta["vision_degradation"]["low_light_conf_scale"] == 0.4
     assert deg.frame["v_face_visible"].mean() < clean.frame["v_face_visible"].mean()
     assert not deg.frame[S.COL_MASK_V].any()
+
+
+def test_combined_occlusion_and_low_light_use_independent_streams() -> None:
+    lm = _synthetic_landmarks(200)
+    mats = _synthetic_matrices(200)
+
+    lm_occ, _, _ = T._degrade_landmarks(
+        lm, mats, {"occlusion_fraction": 0.5, "seed": 7}, session_stem="gA_1_s5"
+    )
+    lm_ll, _, _ = T._degrade_landmarks(
+        lm, mats, {"low_light_drop": 0.5, "seed": 7}, session_stem="gA_1_s5"
+    )
+    lm_both, _, _ = T._degrade_landmarks(
+        lm,
+        mats,
+        {"occlusion_fraction": 0.5, "low_light_drop": 0.5, "seed": 7},
+        session_stem="gA_1_s5",
+    )
+
+    drop_occ = np.isnan(lm_occ[:, 0, 0])
+    drop_ll = np.isnan(lm_ll[:, 0, 0])
+    drop_both = np.isnan(lm_both[:, 0, 0])
+
+    assert drop_occ.sum() == 100 and drop_ll.sum() == 100
+    # Independent streams remove additional frames (~75% total) rather than duplicating drops.
+    assert 100 < drop_both.sum() < 200
+    assert not np.array_equal(drop_both, drop_occ)
+    assert not np.array_equal(drop_both, drop_ll)
+
+
+def test_session_specific_seeds_differ_and_are_deterministic() -> None:
+    s_a1 = T.session_degradation_seed(42, "gA_1_s5_2019-03-14T14;26;17+01;00")
+    s_a2 = T.session_degradation_seed(42, "gA_1_s5_2019-03-14T14;26;17+01;00")
+    s_b = T.session_degradation_seed(42, "gA_5_s5_2019-03-13T09;06;49+01;00")
+    assert s_a1 == s_a2 and s_a1 != s_b
+
+    lm = _synthetic_landmarks(100)
+    lm_1, _, _ = T._degrade_landmarks(
+        lm, None, {"occlusion_fraction": 0.2, "seed": 42}, session_stem="s1"
+    )
+    lm_2, _, _ = T._degrade_landmarks(
+        lm, None, {"occlusion_fraction": 0.2, "seed": 42}, session_stem="s2"
+    )
+    assert not np.array_equal(np.isnan(lm_1[:, 0, 0]), np.isnan(lm_2[:, 0, 0]))

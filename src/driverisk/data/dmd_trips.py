@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -199,10 +200,17 @@ def load_landmark_cache(path: Path) -> LandmarkCache:
 
 
 # --- one trip --------------------------------------------------------------------------------
+def session_degradation_seed(base_seed: int, session_stem: str) -> int:
+    """Derive a deterministic 32-bit seed from `base_seed` and `session_stem`."""
+    return (int(base_seed) + zlib.crc32(session_stem.encode("utf-8"))) & 0xFFFFFFFF
+
+
 def _degrade_landmarks(
     landmarks: np.ndarray,
     matrices: np.ndarray | None,
     degradation: dict[str, Any] | None,
+    *,
+    session_stem: str = "",
 ) -> tuple[np.ndarray, np.ndarray | None, float]:
     """Apply optional pre-extraction landmark degradations and return `(lm, mats, conf_scale)`."""
     if not degradation:
@@ -220,7 +228,8 @@ def _degrade_landmarks(
     if unknown:
         raise ValueError(f"Unknown vision degradation options: {sorted(unknown)}")
 
-    seed = int(degradation.get("seed", 0))
+    base_seed = int(degradation.get("seed", 0))
+    seed = session_degradation_seed(base_seed, session_stem) if session_stem else base_seed
     lm, mats = landmarks, matrices
     conf_scale = 1.0
 
@@ -229,7 +238,7 @@ def _degrade_landmarks(
             lm,
             mats,
             fraction=float(degradation["occlusion_fraction"]),
-            seed=seed,
+            seed=(seed ^ 0x9E3779B9) & 0xFFFFFFFF,
             contiguous=bool(degradation.get("occlusion_contiguous", False)),
         )
 
@@ -237,7 +246,7 @@ def _degrade_landmarks(
         lm = DV.jitter_landmarks(
             lm,
             sigma=float(degradation["jitter_sigma"]),
-            seed=seed,
+            seed=(seed ^ 0x85EBCA6B) & 0xFFFFFFFF,
         )
 
     if "low_light_drop" in degradation or "low_light_conf_scale" in degradation:
@@ -246,7 +255,7 @@ def _degrade_landmarks(
             mats,
             drop_fraction=float(degradation.get("low_light_drop", 0.0)),
             conf_scale=float(degradation.get("low_light_conf_scale", 1.0)),
-            seed=seed,
+            seed=(seed ^ 0xC2B2AE35) & 0xFFFFFFFF,
         )
 
     return lm, mats, conf_scale
@@ -271,7 +280,9 @@ def build_dmd_trip(
 ) -> DmdTrip:
     """Vision features of the face video + labels of the annotation -> one contract trip."""
     cfg = vision_config or V.load_vision_config()
-    lm, mats, conf_scale = _degrade_landmarks(landmarks, matrices, degradation)
+    lm, mats, conf_scale = _degrade_landmarks(
+        landmarks, matrices, degradation, session_stem=session.stem
+    )
     vis = V.extract_vision_features(
         t, lm, mats, config=cfg, ear_threshold=ear_threshold, image_size=image_size
     )
