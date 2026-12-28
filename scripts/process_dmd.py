@@ -60,9 +60,10 @@ def extract_landmarks(session: T.SessionInfo, cache_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    default_out = data_dir() / "processed" / "dmd"
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", type=Path, help="folder with the extracted DMD sessions")
-    ap.add_argument("--out", type=Path, default=data_dir() / "processed" / "dmd")
+    ap.add_argument("--out", type=Path, default=None, help=f"output (default {default_out})")
     ap.add_argument("--cache", type=Path, default=data_dir() / "interim" / "dmd")
     ap.add_argument("--no-extract", action="store_true", help="use cached landmarks only")
     ap.add_argument(
@@ -70,7 +71,42 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--overwrite", action="store_true")
     ap.add_argument("--keep-going", action="store_true")
+    # Optional camera / landmark degradation flags (off by default)
+    ap.add_argument("--occlusion-fraction", type=float, help="fraction of frames to occlude")
+    ap.add_argument(
+        "--occlusion-contiguous",
+        action="store_true",
+        help="drop one contiguous block instead of random frames",
+    )
+    ap.add_argument("--jitter-sigma", type=float, help="Gaussian landmark jitter std dev")
+    ap.add_argument("--low-light-drop", type=float, help="random frame drop share for low light")
+    ap.add_argument(
+        "--low-light-conf-scale", type=float, help="face_conf multiplier in [0, 1] for low light"
+    )
+    ap.add_argument("--seed", type=int, default=0, help="random seed for degradation (default: 0)")
     args = ap.parse_args(argv)
+    if args.occlusion_contiguous and args.occlusion_fraction is None:
+        ap.error("--occlusion-contiguous requires --occlusion-fraction")
+
+    degradation: dict[str, object] | None = {}
+    if args.occlusion_fraction is not None:
+        degradation["occlusion_fraction"] = args.occlusion_fraction
+        degradation["occlusion_contiguous"] = args.occlusion_contiguous
+    if args.jitter_sigma is not None:
+        degradation["jitter_sigma"] = args.jitter_sigma
+    if args.low_light_drop is not None:
+        degradation["low_light_drop"] = args.low_light_drop
+    if args.low_light_conf_scale is not None:
+        degradation["low_light_conf_scale"] = args.low_light_conf_scale
+
+    if degradation:
+        degradation["seed"] = args.seed
+        if args.out is None or args.out.resolve() == default_out.resolve():
+            ap.error("degradation requires an explicit separate --out directory")
+    else:
+        degradation = None
+
+    out_dir = args.out or default_out
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     if not args.root.is_dir():
@@ -90,13 +126,13 @@ def main(argv: list[str] | None = None) -> int:
             extract_landmarks(s, args.cache)
 
     result = T.process_dataset(
-        args.root, args.out, args.cache, frame_shift=args.frame_shift,
-        keep_going=args.keep_going, overwrite=args.overwrite,
+        args.root, out_dir, args.cache, frame_shift=args.frame_shift,
+        keep_going=args.keep_going, overwrite=args.overwrite, degradation=degradation,
     )  # fmt: skip
-    print(f"sessions converted: {len(result.trips)}  failed: {len(result.failures)} -> {args.out}")
+    print(f"sessions converted: {len(result.trips)}  failed: {len(result.failures)} -> {out_dir}")
     for stem, err in result.failures:
         print(f"  FAILED {stem}: {err}")
-    report = validate_processed_dir(args.out)
+    report = validate_processed_dir(out_dir)
     print("validator:", "OK" if report.ok else "FAILED")
     for line in getattr(report, "errors", [])[:10]:
         print("  ", line)

@@ -33,6 +33,7 @@ import pandas as pd
 
 from driverisk.data import dmd as D
 from driverisk.data import schema as S
+from driverisk.evaluation import degrade_vision as DV
 from driverisk.features import vision as V
 
 log = logging.getLogger(__name__)
@@ -198,6 +199,59 @@ def load_landmark_cache(path: Path) -> LandmarkCache:
 
 
 # --- one trip --------------------------------------------------------------------------------
+def _degrade_landmarks(
+    landmarks: np.ndarray,
+    matrices: np.ndarray | None,
+    degradation: dict[str, Any] | None,
+) -> tuple[np.ndarray, np.ndarray | None, float]:
+    """Apply optional pre-extraction landmark degradations and return `(lm, mats, conf_scale)`."""
+    if not degradation:
+        return landmarks, matrices, 1.0
+
+    allowed = {
+        "occlusion_fraction",
+        "occlusion_contiguous",
+        "jitter_sigma",
+        "low_light_drop",
+        "low_light_conf_scale",
+        "seed",
+    }
+    unknown = set(degradation) - allowed
+    if unknown:
+        raise ValueError(f"Unknown vision degradation options: {sorted(unknown)}")
+
+    seed = int(degradation.get("seed", 0))
+    lm, mats = landmarks, matrices
+    conf_scale = 1.0
+
+    if "occlusion_fraction" in degradation:
+        lm, mats = DV.occlude_landmarks(
+            lm,
+            mats,
+            fraction=float(degradation["occlusion_fraction"]),
+            seed=seed,
+            contiguous=bool(degradation.get("occlusion_contiguous", False)),
+        )
+
+    if "jitter_sigma" in degradation:
+        lm = DV.jitter_landmarks(
+            lm,
+            sigma=float(degradation["jitter_sigma"]),
+            seed=seed,
+        )
+
+    if "low_light_drop" in degradation or "low_light_conf_scale" in degradation:
+        lm, mats, conf_scale = DV.apply_low_light(
+            lm,
+            mats,
+            drop_fraction=float(degradation.get("low_light_drop", 0.0)),
+            conf_scale=float(degradation.get("low_light_conf_scale", 1.0)),
+            seed=seed,
+        )
+
+    return lm, mats, conf_scale
+
+
 def build_dmd_trip(
     session: SessionInfo,
     t: np.ndarray,
@@ -213,13 +267,17 @@ def build_dmd_trip(
     vision_config: dict[str, Any] | None = None,
     ear_threshold: float | None = None,
     frame_shift: int = 0,
+    degradation: dict[str, Any] | None = None,
 ) -> DmdTrip:
     """Vision features of the face video + labels of the annotation -> one contract trip."""
     cfg = vision_config or V.load_vision_config()
+    lm, mats, conf_scale = _degrade_landmarks(landmarks, matrices, degradation)
     vis = V.extract_vision_features(
-        t, landmarks, matrices, config=cfg, ear_threshold=ear_threshold, image_size=image_size
+        t, lm, mats, config=cfg, ear_threshold=ear_threshold, image_size=image_size
     )
     frame = vis.frame.copy()
+    if conf_scale != 1.0:
+        frame = DV.degrade_vision_confidence(frame, conf_scale)
     n = len(frame)
     labels = D.dmd_labels(annotation, label_map, fps, n_steps=n, frame_shift=frame_shift)
 
@@ -257,6 +315,8 @@ def build_dmd_trip(
             },
         },
     }  # fmt: skip
+    if degradation:
+        meta["vision_degradation"] = dict(degradation)
     row = {
         "trip_id": trip_id, "dataset": DATASET, "driver_id": driver_id,
         "pairing": "vision_only", "duration_s": round(n * S.STEP_S, 3), "n_steps": n,
@@ -286,6 +346,7 @@ def process_dataset(
     frame_shift: int = 0,
     keep_going: bool = False,
     overwrite: bool = False,
+    degradation: dict[str, Any] | None = None,
 ) -> ProcessResult:
     """Convert every session under `root` that has cached landmarks; write the manifest."""
     root, out_dir, cache_dir = Path(root), Path(out_dir), Path(cache_dir)
@@ -313,6 +374,7 @@ def process_dataset(
             trip = build_dmd_trip(
                 s, c.t, c.landmarks, c.matrices, c.size, c.fps, doc, label_map, trip_id,
                 driver_id, vision_config=vision_config, frame_shift=frame_shift,
+                degradation=degradation,
             )  # fmt: skip
         except (DmdSessionError, D.UnknownLabelError, ValueError) as exc:
             if not keep_going:
