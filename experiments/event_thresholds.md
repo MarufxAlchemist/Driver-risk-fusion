@@ -13,7 +13,7 @@ Evaluate the existing motion event detector against UAH logged events and tune t
 - `harsh_accel`
 - `sharp_turn`
 
-The `lane_weave` detector is not evaluated because it requires lane-offset information that is not available in the current UAH motion data.
+The `lane_weave` detector is not evaluated: UAH does not log lane-weave events, so there is nothing to compare its output with. Its settings are unchanged.
 
 The objectives are to:
 
@@ -38,7 +38,11 @@ The evaluation uses the UAH-DriveSet dataset:
 
 ### Event scoring
 
-The detector output is compared with the logged UAH event annotations.
+The detector output is compared with the logged UAH event annotations, using these rules:
+
+- Only events at a speed of at least 50 km/h count, because UAH does not log events below that.
+- A detected event matches a logged event when their start times are at most 1 second apart.
+- Matching is one-to-one: each logged event and each detected event is used at most once.
 
 The evaluation reports:
 
@@ -233,7 +237,7 @@ Pooled detected-event rates per eligible driving hour:
 |---|---:|---:|---:|
 | Harsh brake | 57.40/hour | 4.99/hour | 11.50× |
 | Harsh acceleration | 63.83/hour | 8.31/hour | 7.68× |
-| Sharp turn | 67.96/hour | 29.36/hour | 2.32× |
+| Sharp turn | 67.96/hour | 29.36/hour | 2.31× |
 
 All three event types have higher pooled detected-event rates in aggressive trips.
 

@@ -51,7 +51,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 | Anuja (A) | Robustness curves, camera-only model | `feat/a-robustness-curves` | ⏳ assigned |
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
 | Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
-| Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | 🔄 in review (PR #6), report correction needed |
+| Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | ✅ done, merged 2026-12-29; limits need guide approval |
 | Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ✅ done, merged 2026-12-27 |
 | Gautam (D) | Replay engine fixes | `fix/d-replay-engine-fixes` | ✅ done, merged 2026-12-29 |
 | Gautam (D) | Live dashboard | `feat/d-live-dashboard` | ⏳ assigned |
@@ -85,11 +85,10 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Results (macro-F1, clean 0.657):** missing steps hurt most (0.455 at 25%, 0.247 at 50%); 50% sample loss gives 0.47–0.49; 0 dB noise 0.543, with no clear effect at 10 or 20 dB; a mid-trip phone rotation of 60° gives 0.592 (Y axis) to 0.629 (X and Z).
 - **Still open:** curves for the camera model (assigned to Anuja, see above) and the fusion models. The fusion models do not exist yet, so A3 stays open until they do.
 
-**Tanishq — Motion event thresholds (assigned 2026-12-27).** Branch `feat/b-event-thresholds`
-- **Task (P1-B3):** tune the limits in `configs/events.yaml` for harsh braking, harsh acceleration and sharp turns against the events UAH logged itself. `lane_weave` stays as it is, because UAH's inertial events do not cover it.
-- **Why:** the current limits are guesses. On the 40 UAH trips (above 50 km/h, matched within ±1 s) the detector in `src/driverisk/features/events.py` finds 14 of the 647 logged events: braking 11 of 275, acceleration 0 of 175, turns 3 of 197. Most logged events (571) are level 1, the lowest, so part of the task is deciding which levels count as harsh.
-- **How:** write a script (for example `scripts/evaluate_events_uah.py`) that reports found, missed and extra events per type and UAH level, only where speed is above 50 km/h (UAH does not log events below that). Run it with the current limits first. Then choose limits per event type on five drivers and test on the sixth, for all six drivers.
-- **Done when:** before and after results are in `experiments/event_thresholds.md`, the chosen limits are in `configs/events.yaml` and still marked as proposed (the guide must approve them before they are frozen), aggressive trips still have more events per hour than normal ones, and there are unit tests.
+**Tanishq — Motion event thresholds.** Branch `feat/b-event-thresholds` — ✅ **done, merged 2026-12-29**
+- **Delivered (task P1-B3):** `scripts/evaluate_events_uah.py` compares the motion event detector with the events UAH logged itself (at 50 km/h or more, one-to-one matches within ±1 s) and chooses each limit on five drivers, testing on the sixth. The new limits are in `configs/events.yaml`, the old ones in `configs/events_original.yaml`, and the report is `experiments/event_thresholds.md`.
+- **Results (F1, old limits → new limits, all 40 trips):** harsh braking 0.056 → 0.685 (limit −3.0 → −1.2 m/s²), harsh acceleration 0.000 → 0.470 (2.5 → 0.8), sharp turns 0.000 → 0.305 (2.5 → 1.0). Tested on drivers not used for choosing the limit: 0.685, 0.441 and 0.305. Aggressive trips have more detected events per hour than normal ones for all three types.
+- **Limits:** the new values are **proposed until the guide approves them**. Acceleration and sharp turns still give many extra detections (128 and 297). Most logged events are level 1, the lowest; with levels 2 and 3 only, braking reaches 0.538 and sharp turns 0.057, and there are too few acceleration events to judge. The guide should also decide whether level 1 counts as harsh.
 
 **Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay` — ✅ **done, merged 2026-12-27**
 - **Delivered (task P3-D1):** the inference / replay engine in `src/driverisk/inference/`. It slides the contract's 5-second window along a processed trip, runs a predictor on each window, and sends status, alert, degraded and recovered messages at real-time or faster speed. It loads a `CrossAttentionFusion` checkpoint from `models/` if there is one and otherwise uses a simple stub predictor.
