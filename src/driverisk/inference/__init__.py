@@ -1,12 +1,14 @@
 """Real-time sliding-window inference and replay engine (P3-D1)."""
 
 from driverisk.inference.predictor import (
+    CheckpointLoadError,
     CheckpointPredictor,
     Prediction,
     StubPredictor,
     WindowInput,
     WindowPredictor,
     load_predictor,
+    save_checkpoint,
 )
 from driverisk.inference.replay import (
     ReplayConfig,
@@ -19,6 +21,7 @@ from driverisk.inference.replay import (
 )
 
 __all__ = [
+    "CheckpointLoadError",
     "CheckpointPredictor",
     "Prediction",
     "ReplayConfig",
@@ -32,4 +35,5 @@ __all__ = [
     "iter_windows",
     "load_predictor",
     "load_trip_frame",
+    "save_checkpoint",
 ]

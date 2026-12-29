@@ -188,7 +188,7 @@ def build_alert(
             evidence=[],
             modality_weights=pred.modality_weights,
         ),
-        degraded=len(used) < len(_ALL_MODALITIES),
+        degraded=window.is_degraded,
     )
 
 
@@ -321,6 +321,12 @@ class ReplayEngine:
         self.predictor = predictor if predictor is not None else load_predictor()
         self.config = config or ReplayConfig()
 
+    def _effective_norm_stats(self) -> NormStats | None:
+        """Use config override if set, else predictor's norm_stats (always None for stub)."""
+        if self.config.norm_stats is not None:
+            return self.config.norm_stats
+        return getattr(self.predictor, "norm_stats", None)
+
     def _iter_messages(
         self,
         df: pd.DataFrame,
@@ -337,7 +343,7 @@ class ReplayEngine:
             df,
             window_steps=self.config.window_steps,
             stride_steps=self.config.stride_steps,
-            norm_stats=self.config.norm_stats,
+            norm_stats=self._effective_norm_stats(),
         ):
             delay = _delay_seconds(prev_t_end, window.t_end, self.config.speed)
             if delay > 0.0:
@@ -397,7 +403,7 @@ class ReplayEngine:
             df,
             window_steps=self.config.window_steps,
             stride_steps=self.config.stride_steps,
-            norm_stats=self.config.norm_stats,
+            norm_stats=self._effective_norm_stats(),
         ):
             delay = _delay_seconds(prev_t_end, window.t_end, self.config.speed)
             if delay > 0.0:
