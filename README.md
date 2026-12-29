@@ -24,7 +24,8 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
 | P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
 | P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq; camera degradation simulators (P3-A2) ✅ done by Anuja; inference / replay engine (P3-D1) ✅ done by Gautam |
-| P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
+| P4 Personalization & prediction | per-driver baseline, risk forecaster, explanations | ⏳ per-driver EAR calibration (P4-A1) ✅ done by Anuja; personal motion baseline (P4-C1) assigned to Tanishq; the rest not started |
+| P5–P7 | system, evaluation, report | ⏳ not started |
 
 Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; every baseline completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
 
@@ -52,6 +53,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
 | Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
 | Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | ✅ done, merged 2026-12-29; limits need guide approval |
+| Tanishq (B) | Personal driver baseline | `feat/b-personal-baseline` | ⏳ assigned |
 | Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ✅ done, merged 2026-12-27 |
 | Gautam (D) | Replay engine fixes | `fix/d-replay-engine-fixes` | ✅ done, merged 2026-12-29 |
 | Gautam (D) | Live dashboard | `feat/d-live-dashboard` | ⏳ assigned |
@@ -90,6 +92,15 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Results (F1, old limits → new limits, all 40 trips):** harsh braking 0.056 → 0.685 (limit −3.0 → −1.2 m/s²), harsh acceleration 0.000 → 0.470 (2.5 → 0.8), sharp turns 0.000 → 0.305 (2.5 → 1.0). Tested on drivers not used for choosing the limit: 0.685, 0.441 and 0.305. Aggressive trips have more detected events per hour than normal ones for all three types.
 - **Limits:** the new values are **proposed until the guide approves them**. Acceleration and sharp turns still give many extra detections (128 and 297). Most logged events are level 1, the lowest; with levels 2 and 3 only, braking reaches 0.538 and sharp turns 0.057, and there are too few acceleration events to judge. The guide should also decide whether level 1 counts as harsh.
 
+**Tanishq — Personal driver baseline (assigned 2026-12-29).** Branch `feat/b-personal-baseline`
+- **Task (P4-C1, and a first UAH version of P4-C2 / ablation A4):** learn how each driver normally drives, and score new driving against that instead of one limit for everyone.
+- **Why:** it is one of the three innovation pillars and `src/driverisk/personalization/` is still empty. The motion autoencoder shows the need: on driver d01, drowsy trips score *lower* than normal ones (AUROC 0.33), so no single limit can work for that driver.
+- **Module:** follow `docs/02_architecture.md` section 4.6. Keep each driver's mean and spread of the score, pull both towards the global values when there are few windows (`n0` = 20), and update slowly after calibration, but never while an alert is active. Put the settings in `configs/personalization.yaml`.
+- **Evaluation:** use the ready-made `personalization` part of `uah_splits.json`: the first two normal trips calibrate, later trips test. Take the error of the autoencoder (`train_autoencoder` and `score_windows` in `src/driverisk/training/autoencoder.py`) trained on the **other** drivers, seeds 0, 1, 2, and run the simple score `max_abs_acc` next to it, because the autoencoder was no better than it. Compare global and personal scoring by false alarms per hour at the same detection rate, per driver and on average.
+- **Watch out:** d06 has no normal test trip, so report its false alarms as "not enough data", although the split file says `ok`. For d01 and d04 both calibration trips are on secondary roads and the normal test trip is on a motorway, so a difference there may come from the road, not the driver; say so in the report.
+- **Expect a small or negative result:** in a rough pilot, personal scoring changed the share of normal windows flagged at 70% detection from 53% to 51% with one simple score and from 56% to 59% with another. Report what you find; the full test needs our own recordings.
+- **Done when:** unit tests on made-up drivers cover little data, shrinkage, the slow update and the freeze during alerts; `experiments/ablations/A4.md` has the per-driver table and the limits above; `make lint` and `make test` pass.
+
 **Gautam — Platform & delivery (workstream D).** Branch `feat/d-inference-replay` — ✅ **done, merged 2026-12-27**
 - **Delivered (task P3-D1):** the inference / replay engine in `src/driverisk/inference/`. It slides the contract's 5-second window along a processed trip, runs a predictor on each window, and sends status, alert, degraded and recovered messages at real-time or faster speed. It loads a `CrossAttentionFusion` checkpoint from `models/` if there is one and otherwise uses a simple stub predictor.
 - **Using it:** `uv run python scripts/replay_trip.py <trip.parquet> --speed 10` (`--speed inf` for no waiting, `--alerts-only` for alerts only).
@@ -105,7 +116,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Rules:** keep the scripted demo as it is, because it must work without any data. Accept only the ids of trips that exist in `data/processed/`, never a file path from the request, and answer an unknown id with a clear 404. If `serving/schemas.py` or an endpoint changes, update `docs/05_api_contract.md` and the OpenAPI snapshot in the same PR.
 - **Done when:** a real processed trip plays live on the dashboard, the page says that the alerts come from the stub, the scripted demo still works, and tests cover the replay stream (on a small fixture trip) and the unknown-id case.
 
-Fusion / personalization / forecasting (workstream C) is currently unassigned; see `docs/07_phase_task_breakdown.md`.
+Fusion and forecasting (the rest of workstream C) are currently unassigned; see `docs/07_phase_task_breakdown.md`.
 
 Current data: UAH-DriveSet 40 routes (loaders validated); DMD 14 drivers / 65 sessions (distraction + drowsiness), MediaPipe features cached, 13/14 drivers have drowsy labels; **own recordings not yet collected** (the blocker for real multi-sensor fusion).
 
