@@ -9,6 +9,7 @@ dashboard integration never block on model artifacts (checkpoints live in git-ig
 from __future__ import annotations
 
 import logging
+import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -16,12 +17,18 @@ from typing import Any, Protocol
 import numpy as np
 
 from driverisk.data import schema as S
+from driverisk.data.normalize import NormStats
 from driverisk.serving import schemas as M
 from driverisk.utils.paths import repo_root
 
 log = logging.getLogger(__name__)
 
 _CHECKPOINT_SUFFIXES = (".pt", ".pth", ".ckpt")
+
+
+class CheckpointLoadError(RuntimeError):
+    """Raised when a checkpoint file exists but is damaged or incompatible."""
+
 
 # Feature indices used only by the deterministic fallback stub.
 _V_EYE_CLOSED = S.VISION_NAMES.index("eye_closed")
@@ -53,6 +60,11 @@ class WindowInput:
     @property
     def has_motion(self) -> bool:
         return bool(self.mask_m.any())
+
+    @property
+    def is_degraded(self) -> bool:
+        """True when either modality is masked at any step in the window (05 section 3.4)."""
+        return not (bool(self.mask_v.all()) and bool(self.mask_m.all()))
 
     @property
     def modalities_used(self) -> list[M.Modality]:
@@ -115,7 +127,10 @@ class StubPredictor:
 
     This is plumbing, not a trained model. It reads only unmasked, non-NaN steps so masked
     values can never change its output, matching the fusion model's masking contract.
+    It expects raw (unnormalized) contract features, so `norm_stats` is always `None`.
     """
+
+    norm_stats: NormStats | None = None
 
     def __init__(self, model_version: str = "stub-0") -> None:
         self.model_version = model_version
@@ -161,16 +176,53 @@ class StubPredictor:
         )
 
 
-def _extract_state_dict(payload: Any) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+def _extract_checkpoint_parts(
+    payload: Any,
+) -> tuple[dict[str, Any], dict[str, Any], str | None, dict[str, Any] | None]:
     """Accept either a bare state_dict or a checkpoint dict wrapping one."""
     if not isinstance(payload, dict):
         raise ValueError(f"unsupported checkpoint payload type: {type(payload).__name__}")
     for key in ("model_state_dict", "state_dict"):
         if key in payload and isinstance(payload[key], dict):
             model_cfg = payload.get("model_config") or payload.get("config") or {}
+            if not isinstance(model_cfg, dict):
+                raise ValueError("checkpoint model_config must be a mapping")
             version = payload.get("model_version")
-            return payload[key], dict(model_cfg), str(version) if version is not None else None
-    return payload, {}, None
+            raw_norm = payload.get("norm_stats")
+            if raw_norm is not None and not isinstance(raw_norm, dict):
+                raise ValueError("checkpoint norm_stats must be a mapping")
+            return (
+                payload[key],
+                dict(model_cfg),
+                str(version) if version is not None else None,
+                raw_norm,
+            )
+    return payload, {}, None, None
+
+
+def save_checkpoint(
+    path: str | Path,
+    model: Any,
+    *,
+    model_config: dict[str, Any] | None = None,
+    norm_stats: NormStats | None = None,
+    model_version: str | None = None,
+) -> Path:
+    """Save a `CrossAttentionFusion` checkpoint together with its training `NormStats`."""
+    import torch
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "model_state_dict": model.state_dict(),
+        "model_config": dict(model_config or {}),
+    }
+    if norm_stats is not None:
+        payload["norm_stats"] = norm_stats.to_dict()
+    if model_version is not None:
+        payload["model_version"] = model_version
+    torch.save(payload, target)
+    return target
 
 
 class CheckpointPredictor:
@@ -193,10 +245,38 @@ class CheckpointPredictor:
         self._torch = torch
         self.checkpoint_path = path
         self.device = torch.device(device)
-        payload = torch.load(path, map_location=self.device, weights_only=True)
-        state_dict, model_cfg, ckpt_version = _extract_state_dict(payload)
-        self.model = CrossAttentionFusion(**model_cfg)
-        self.model.load_state_dict(state_dict)
+        try:
+            payload = torch.load(path, map_location=self.device, weights_only=True)
+        except (OSError, RuntimeError, ValueError, EOFError, pickle.UnpicklingError) as exc:
+            raise CheckpointLoadError(f"Could not read checkpoint {path}: {exc}") from exc
+
+        try:
+            state_dict, model_cfg, ckpt_version, raw_norm = _extract_checkpoint_parts(payload)
+            self.model = CrossAttentionFusion(**model_cfg)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise CheckpointLoadError(f"Invalid checkpoint structure in {path}: {exc}") from exc
+
+        try:
+            self.model.load_state_dict(state_dict)
+        except RuntimeError as exc:
+            raise CheckpointLoadError(
+                f"Checkpoint {path} is incompatible with CrossAttentionFusion: {exc}"
+            ) from exc
+
+        if raw_norm is not None:
+            try:
+                self.norm_stats: NormStats | None = NormStats.from_dict(raw_norm)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise CheckpointLoadError(
+                    f"Invalid norm_stats in checkpoint {path}: {exc}"
+                ) from exc
+        else:
+            log.warning(
+                "Checkpoint %s has no norm_stats; inputs will not be normalized.",
+                path,
+            )
+            self.norm_stats = None
+
         self.model.to(self.device)
         self.model.eval()
         self.model_version = model_version or ckpt_version or path.stem
@@ -242,9 +322,13 @@ def load_predictor(
     """Load a checkpoint predictor if present, else fall back to `StubPredictor`.
 
     When `checkpoint_path` is None, searches `default_model_dir` (defaults to `<repo>/models/`).
+    A damaged or incompatible auto-discovered checkpoint logs a warning and falls back to the stub.
+    An explicit `checkpoint_path` that is damaged or incompatible always raises
+    `CheckpointLoadError`.
     """
+    auto_discovered = checkpoint_path is None
     target: Path | None
-    if checkpoint_path is not None:
+    if not auto_discovered:
         target = Path(checkpoint_path)
     else:
         search_dir = (
@@ -263,4 +347,12 @@ def load_predictor(
         raise FileNotFoundError(f"checkpoint not found: {target}")
 
     log.info("Loading checkpoint predictor from %s", target)
-    return CheckpointPredictor(target, device=device)
+    try:
+        return CheckpointPredictor(target, device=device)
+    except (CheckpointLoadError, ImportError) as exc:
+        if auto_discovered:
+            log.warning(
+                "Failed to load checkpoint %s (%s); falling back to StubPredictor.", target, exc
+            )
+            return StubPredictor()
+        raise
