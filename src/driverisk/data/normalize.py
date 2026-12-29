@@ -32,8 +32,8 @@ class NormStats:
             "identity",
         )
 
-    def to_json(self, path: str | Path) -> None:
-        payload = {
+    def to_dict(self) -> dict:
+        return {
             "contract_version": S.CONTRACT_VERSION,
             "source": self.source,
             "vision": dict(
@@ -51,14 +51,19 @@ class NormStats:
                 )
             ),
         }
-        Path(path).write_text(json.dumps(payload, indent=1), encoding="utf-8")
 
     @staticmethod
-    def from_json(path: str | Path) -> NormStats:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    def from_dict(payload: dict) -> NormStats:
         v = np.array([payload["vision"][n] for n in S.VISION_NAMES], np.float32)
         m = np.array([payload["motion"][n] for n in S.MOTION_NAMES], np.float32)
         return NormStats(v[:, 0], v[:, 1], m[:, 0], m[:, 1], payload.get("source", ""))
+
+    def to_json(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
+
+    @staticmethod
+    def from_json(path: str | Path) -> NormStats:
+        return NormStats.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def _moments(

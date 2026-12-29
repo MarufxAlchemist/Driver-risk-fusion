@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +19,7 @@ from driverisk.data import schema as S
 from driverisk.data.normalize import NormStats
 from driverisk.data.validate import validate_trip_frame
 from driverisk.inference import (
+    CheckpointLoadError,
     CheckpointPredictor,
     Prediction,
     ReplayConfig,
@@ -26,8 +30,10 @@ from driverisk.inference import (
     iter_windows,
     load_predictor,
     load_trip_frame,
+    save_checkpoint,
 )
 from driverisk.serving import schemas as M
+from driverisk.utils.paths import repo_root
 
 _WS_ADAPTER = TypeAdapter(M.WsMessage)
 _FIXED_TS = datetime(2026, 12, 27, 10, 0, 0, tzinfo=UTC)
@@ -338,3 +344,179 @@ def test_invalid_inputs_raise(tmp_path: Path) -> None:
     _make_fixture_trip(n_steps=1).iloc[:0].to_parquet(empty_path, index=False)
     with pytest.raises(ValueError, match="no rows"):
         load_trip_frame(empty_path)
+
+
+def test_load_predictor_bad_file_fallback_and_cli_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    bad_ckpt = model_dir / "corrupt.pt"
+    bad_ckpt.write_bytes(b"not a checkpoint")
+
+    def _boom(*args, **kwargs):
+        raise CheckpointLoadError("corrupt checkpoint bytes")
+
+    monkeypatch.setattr("driverisk.inference.predictor.CheckpointPredictor", _boom)
+
+    # Auto-discovery logs a warning and falls back to StubPredictor.
+    with caplog.at_level(logging.WARNING):
+        pred = load_predictor(default_model_dir=model_dir)
+    assert isinstance(pred, StubPredictor)
+    assert "corrupt.pt" in caplog.text
+
+    # Explicit checkpoint path raises a clear error instead of falling back.
+    with pytest.raises(CheckpointLoadError, match="corrupt"):
+        load_predictor(bad_ckpt)
+
+    # CLI exits non-zero with a concise error message for a missing explicit --checkpoint.
+    parquet_path = _write_fixture_parquet(tmp_path)
+    missing = model_dir / "missing.pt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(repo_root() / "scripts" / "replay_trip.py"),
+            str(parquet_path),
+            "--checkpoint",
+            str(missing),
+            "--speed",
+            "inf",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "error:" in proc.stderr
+
+
+def test_load_predictor_corrupt_and_wrong_arch_checkpoint(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    torch = pytest.importorskip("torch")
+    from driverisk.models.baselines import SensorLSTM
+
+    # 1. Corrupt bytes file
+    corrupt_dir = tmp_path / "corrupt_models"
+    corrupt_dir.mkdir()
+    corrupt = corrupt_dir / "broken.pt"
+    corrupt.write_bytes(b"definitely not a torch checkpoint")
+    with caplog.at_level(logging.WARNING):
+        assert isinstance(load_predictor(default_model_dir=corrupt_dir), StubPredictor)
+    assert "broken.pt" in caplog.text
+    with pytest.raises(CheckpointLoadError, match="Could not read checkpoint"):
+        load_predictor(corrupt)
+
+    # 2. Valid PyTorch file, but wrong architecture (SensorLSTM instead of CrossAttentionFusion)
+    wrong_dir = tmp_path / "wrong_models"
+    wrong_dir.mkdir()
+    wrong = wrong_dir / "b2_sensor_lstm.pt"
+    torch.save(SensorLSTM(n_classes=3).state_dict(), wrong)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert isinstance(load_predictor(default_model_dir=wrong_dir), StubPredictor)
+    assert "b2_sensor_lstm.pt" in caplog.text
+    with pytest.raises(CheckpointLoadError, match="incompatible with CrossAttentionFusion"):
+        load_predictor(wrong)
+
+
+def test_replay_engine_uses_predictor_norm_stats_and_keeps_stub_raw() -> None:
+    df = _make_fixture_trip(n_steps=50)
+    stats = NormStats(
+        mean_v=np.full(S.DV, 0.1, dtype=np.float32),
+        std_v=np.full(S.DV, 0.2, dtype=np.float32),
+        mean_m=np.zeros(S.DM, dtype=np.float32),
+        std_m=np.ones(S.DM, dtype=np.float32),
+        source="test",
+    )
+    seen: list[np.ndarray] = []
+
+    class _NormPredictor:
+        model_version = "norm-test"
+        norm_stats = stats
+
+        def predict(self, window: WindowInput) -> Prediction:
+            seen.append(window.x_v.copy())
+            return Prediction(
+                probs=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                risk_score=0.0,
+                modality_weights={"camera": 0.5, "motion": 0.5},
+                model_version=self.model_version,
+                source="norm-test",
+            )
+
+    ReplayEngine(predictor=_NormPredictor(), config=ReplayConfig(speed=math.inf)).run(
+        df, sleep_fn=lambda _: None
+    )
+    # Raw ear_left is 0.30; normalized with (0.30 - 0.1) / 0.2 = 1.0.
+    assert seen[0][0, 0] == pytest.approx(1.0)
+
+    # StubPredictor keeps norm_stats=None so ReplayEngine feeds it raw values.
+    stub = StubPredictor()
+    assert stub.norm_stats is None
+    engine = ReplayEngine(predictor=stub, config=ReplayConfig(speed=math.inf))
+    assert engine._effective_norm_stats() is None
+
+
+def test_save_and_load_checkpoint_with_norm_stats(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    torch = pytest.importorskip("torch")
+    from driverisk.models.fusion import CrossAttentionFusion
+
+    torch.manual_seed(0)
+    cfg = {"d_model": 16, "n_heads": 2, "dropout": 0.0, "modality_dropout_p": 0.0}
+    model = CrossAttentionFusion(**cfg)
+    stats = NormStats(
+        mean_v=np.full(S.DV, 0.1, dtype=np.float32),
+        std_v=np.full(S.DV, 0.2, dtype=np.float32),
+        mean_m=np.full(S.DM, 1.0, dtype=np.float32),
+        std_m=np.full(S.DM, 2.0, dtype=np.float32),
+        source="train-split",
+    )
+
+    with_stats = save_checkpoint(
+        tmp_path / "with_stats.pt",
+        model,
+        model_config=cfg,
+        norm_stats=stats,
+        model_version="fus-norm",
+    )
+    loaded = load_predictor(with_stats)
+    assert isinstance(loaded, CheckpointPredictor)
+    assert loaded.norm_stats is not None
+    assert np.allclose(loaded.norm_stats.mean_v, stats.mean_v)
+    assert np.allclose(loaded.norm_stats.std_m, stats.std_m)
+    assert loaded.norm_stats.source == "train-split"
+
+    without_stats = save_checkpoint(tmp_path / "no_stats.pt", model, model_config=cfg)
+    with caplog.at_level(logging.WARNING):
+        loaded_plain = load_predictor(without_stats)
+    assert isinstance(loaded_plain, CheckpointPredictor)
+    assert loaded_plain.norm_stats is None
+    assert "no norm_stats" in caplog.text
+
+
+def test_alert_degraded_on_partial_window_dropout() -> None:
+    def _drowsy_window_alerts(**mask_updates: tuple[str, slice]) -> list[M.Alert]:
+        df = _make_fixture_trip(n_steps=50)
+        df["v_eye_closed"] = 1.0
+        df["v_perclos_60s"] = 0.9
+        for col, sl in mask_updates.values():
+            df.loc[sl, col] = False
+        engine = ReplayEngine(predictor=StubPredictor(), config=ReplayConfig(speed=math.inf))
+        return list(engine.replay_alerts(df, sleep_fn=lambda _: None))
+
+    clean = _drowsy_window_alerts()
+    assert len(clean) == 1
+    assert clean[0].degraded is False
+    assert clean[0].modalities_used == ["camera", "motion"]
+
+    partial_cam = _drowsy_window_alerts(cam=(S.COL_MASK_V, slice(0, 4)))
+    assert len(partial_cam) == 1
+    assert partial_cam[0].modalities_used == ["camera", "motion"]
+    assert partial_cam[0].degraded is True
+
+    partial_mot = _drowsy_window_alerts(mot=(S.COL_MASK_M, slice(45, 49)))
+    assert len(partial_mot) == 1
+    assert partial_mot[0].modalities_used == ["camera", "motion"]
+    assert partial_mot[0].degraded is True

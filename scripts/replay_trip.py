@@ -13,7 +13,12 @@ import math
 import sys
 from pathlib import Path
 
-from driverisk.inference import ReplayConfig, ReplayEngine, load_predictor
+from driverisk.inference import (
+    CheckpointLoadError,
+    ReplayConfig,
+    ReplayEngine,
+    load_predictor,
+)
 from driverisk.serving import schemas as M
 
 
@@ -38,7 +43,14 @@ def main() -> int:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
-    predictor = load_predictor(args.checkpoint)
+    try:
+        predictor = load_predictor(
+            args.checkpoint,
+            fallback_to_stub=(args.checkpoint is None),
+        )
+    except (FileNotFoundError, CheckpointLoadError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     config = ReplayConfig(
         speed=args.speed,
         alert_threshold=args.threshold,
