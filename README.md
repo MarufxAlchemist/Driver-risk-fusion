@@ -23,7 +23,7 @@ Phase status (gates defined in `docs/07_phase_task_breakdown.md`):
 | P0 Foundations | scaffold, CI, contracts, stub pipeline | ✅ complete (tag `v0.0`) |
 | P1 Data & features | real UAH + DMD through the contract, feature extractors, splits, data report | ✅ code complete (own-data pilot still pending) |
 | P2 Baselines | B1–B7, metrics library, training loop | 🔄 in progress |
-| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq; inference / replay engine (P3-D1) ✅ done by Gautam |
+| P3 Fusion | cross-attention, modality dropout, ablations | ⏳ fusion model not started (needs paired data); motion degradation simulators (P3-B1) and motion-only robustness curves (first part of P3-C4) ✅ done by Tanishq; camera degradation simulators (P3-A2) ✅ done by Anuja; inference / replay engine (P3-D1) ✅ done by Gautam |
 | P4–P7 | personalization, forecasting, system, evaluation, report | ⏳ not started |
 
 Baseline results so far — driver-disjoint (leave-one-driver-out), 3 seeds; see `experiments/results.csv` and `experiments/baselines/`. "Done by" is who actually built it; every baseline completed to date was built by Maruf. Not-yet-started baselines are to be assigned.
@@ -47,12 +47,14 @@ Maruf built everything up to the handover. Continuing work is split below.
 | Member | Task | Branch | Status |
 |---|---|---|---|
 | Anuja (A) | Per-driver EAR calibration | `feat/a-ear-calibration` | ✅ done, merged 2026-12-27 |
-| Anuja (A) | Camera degradation simulators | `feat/a-degrade-vision` | ⏳ assigned |
+| Anuja (A) | Camera degradation simulators | `feat/a-degrade-vision` | ✅ done, merged 2026-12-29 |
+| Anuja (A) | Robustness curves, camera-only model | `feat/a-robustness-curves` | ⏳ assigned |
 | Tanishq (B) | Motion degradation simulators | `feat/b-degrade-motion` | ✅ done, merged 2026-12-24 |
 | Tanishq (B) | Robustness curves, motion-only model | `feat/b-robustness-curves` | ✅ done, merged 2026-12-25 |
-| Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | ⏳ assigned |
+| Tanishq (B) | Motion event thresholds | `feat/b-event-thresholds` | 🔄 in review (PR #6), report correction needed |
 | Gautam (D) | Inference / replay engine | `feat/d-inference-replay` | ✅ done, merged 2026-12-27 |
-| Gautam (D) | Replay engine fixes + live dashboard | `feat/d-live-dashboard` | ⏳ assigned |
+| Gautam (D) | Replay engine fixes | `fix/d-replay-engine-fixes` | ✅ done, merged 2026-12-29 |
+| Gautam (D) | Live dashboard | `feat/d-live-dashboard` | ⏳ assigned |
 
 **Each person works on their own branch off `dev`**, opens a pull request into `dev`, keeps `make test` green, and never commits anything under `data/` (datasets are git-ignored and licensed). Full task context: `docs/07_phase_task_breakdown.md`; git rules: `CONTRIBUTING.md`.
 
@@ -61,11 +63,18 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Results (eye-closed F1, 16 drowsiness sessions, 13 drivers):** 0.946 → 0.957 with 20% enrollment, 0.947 → 0.957 with 30%, 0.942 → 0.945 with 50%; across sessions 0.934 → 0.931 (3 drivers). Most of the gain comes from one driver, gE/29.
 - **Limits:** two settings were tuned on these same drivers. When enrollment also includes distraction sessions, the average per driver drops (section 8 of the report). No processing script uses the calibration yet, so the B3 results are unchanged.
 
-**Anuja — Camera degradation (assigned 2026-12-27).** Branch `feat/a-degrade-vision`
-- **Task (P3-A2):** write `src/driverisk/evaluation/degrade_vision.py`, the camera version of Tanishq's `degrade_motion.py`. Three functions: occlusion (a share of frames becomes face-not-found, random or in one continuous block), landmark jitter, and a low-light proxy (lower `face_conf` and random lost detections). See `docs/04_experiment_protocol.md` section 3.4.
-- **Why:** the robustness study (A3) has only motion curves. The camera and fusion curves need these functions first.
-- **How:** degrade the cached landmarks **before** feature extraction, so EAR, PERCLOS and head pose change the way they would with a bad camera. The exception is `face_conf`, which is computed during extraction and has to be lowered there or after it. Connect the functions to `scripts/process_dmd.py` as optional flags that are off by default, with a seed. Never change the input arrays, and always write degraded trips to a separate `--out` folder.
-- **Done when:** unit tests cover each function (including same seed, same result, and level 0 changes nothing), trips made without the flags are identical to before, and `experiments/vision_degradation.md` shows how face-visible share and eye-closed F1 change at three or more levels of each degradation. The 16 drowsiness sessions are enough; no videos or model training are needed.
+**Anuja — Camera degradation.** Branch `feat/a-degrade-vision` — ✅ **done, merged 2026-12-29**
+- **Delivered (task P3-A2):** `src/driverisk/evaluation/degrade_vision.py` with face occlusion (random frames or one continuous block), landmark jitter and a low-light proxy. They run on the cached landmarks through `scripts/process_dmd.py` (`--occlusion-fraction`, `--occlusion-contiguous`, `--jitter-sigma`, `--low-light-drop`, `--low-light-conf-scale`, `--seed`), are off by default, and need a separate `--out` folder.
+- **Results (eye-closed F1, clean 0.939, mean of seeds 0, 1, 2):** a continuous block hurts most (0.810 at 25%, 0.589 at 50%); random loss of 50% of the frames gives 0.871; jitter of 0.002 gives 0.841; severe low light gives 0.924, but there `mask_v` is false for every step. Report `experiments/vision_degradation.md`, script `scripts/evaluate_vision_degradation.py`.
+- **Limits:** jitter does not change head pose, which comes from a separate transform. Jitter of 0.005 or more removes almost all eye-closed detections.
+
+**Anuja — Camera robustness curves (assigned 2026-12-29).** Branch `feat/a-robustness-curves`
+- **Task (camera part of P3-C4, ablation A3):** measure how the camera-only model B3 gets worse when the camera is bad. It is the camera version of Tanishq's `scripts/run_robustness_uah.py`: train on clean trips, test on degraded ones.
+- **Why:** A3 has curves for the motion-only model only. The fusion model must later be compared with both single-sensor models.
+- **How:** write `scripts/run_robustness_dmd.py` and `configs/robustness_dmd.yaml`. Use B3 with the raw features, the 14 leave-one-driver-out folds of `splits_both.json`, and seeds 0, 1, 2. For each fold, reuse the setting listed as "chosen" in `experiments/baselines/b3_dmd.md` instead of tuning again; that leaves 42 trainings. Save the trained weights under `data/` so that an interrupted run can continue. Normalize the degraded test trips with the statistics of the **clean training** trips.
+- **Levels:** missing camera steps (0, 10, 25, 50, 100%, with `robustness_curve(..., modality="camera")`) and the 12 degraded trip sets of the data package: random and continuous occlusion (10, 25, 50%), jitter (0.0005, 0.001, 0.002) and low light (mild, medium, severe).
+- **Data:** all 65 processed DMD trips, the 12 degraded sets and `splits_both.json`, shared privately by Maruf. No videos or landmark files are needed.
+- **Done when:** the clean result is close to the known B3 score (macro-F1 0.680), macro-F1 (mean ± std over seeds) is reported for every level, a camera section with plots is added to `experiments/ablations/A3.md` without changing the motion results, results are saved as `A3_camera_results.csv` and `A3_camera_summary.csv`, and unit tests cover the new code on small made-up data. The report must say that the degraded sets use one degradation seed, and that at the severe low-light level the model gets no camera data at all, because every step is masked.
 
 **Tanishq — Motion (workstream B).** Branch `feat/b-degrade-motion` — ✅ **done, merged 2026-12-24**
 - **Delivered (task P3-B1):** `src/driverisk/evaluation/degrade_motion.py` with IMU axis rotation ("phone moved"), noise, and random or continuous sample loss. They run on the raw accelerometer before feature extraction, through `scripts/process_uah.py` (`--rotation-deg`, `--snr-db`, `--drop-fraction`), are off by default, and are covered by unit tests.
@@ -74,7 +83,7 @@ Maruf built everything up to the handover. Continuing work is split below.
 **Tanishq — Robustness curves.** Branch `feat/b-robustness-curves` — ✅ **done, merged 2026-12-25**
 - **Delivered (first part of task P3-C4):** robustness curves for the motion-only model, B2, trained on clean trips and tested on degraded ones (6 leave-one-driver-out folds, seeds 0, 1, 2). Report, tables and plots: `experiments/ablations/A3.md`; script `scripts/run_robustness_uah.py`; levels in `configs/robustness_uah.yaml`.
 - **Results (macro-F1, clean 0.657):** missing steps hurt most (0.455 at 25%, 0.247 at 50%); 50% sample loss gives 0.47–0.49; 0 dB noise 0.543, with no clear effect at 10 or 20 dB; a mid-trip phone rotation of 60° gives 0.592 (Y axis) to 0.629 (X and Z).
-- **Still open:** curves for the camera and fusion models. The fusion models do not exist yet, so A3 stays open until they do.
+- **Still open:** curves for the camera model (assigned to Anuja, see above) and the fusion models. The fusion models do not exist yet, so A3 stays open until they do.
 
 **Tanishq — Motion event thresholds (assigned 2026-12-27).** Branch `feat/b-event-thresholds`
 - **Task (P1-B3):** tune the limits in `configs/events.yaml` for harsh braking, harsh acceleration and sharp turns against the events UAH logged itself. `lane_weave` stays as it is, because UAH's inertial events do not cover it.
@@ -88,12 +97,12 @@ Maruf built everything up to the handover. Continuing work is split below.
 - **Checked on real data:** all 105 processed trips (40 UAH, 65 DMD) replay to the end, every message is valid against `serving/schemas.py`, and the windows are identical to those of `WindowDataset`.
 - **Limits:** the alerts come from the stub, not a trained model, so they are not accurate (it calls 3,001 of 4,699 normal DMD windows distracted). It can raise an alert every second, because limiting repeated alerts is a later task (P4-C4). The dashboard still shows the scripted demo.
 
-**Gautam — Replay engine fixes + live dashboard (assigned 2026-12-27).** Branch `feat/d-live-dashboard`
-- **Part 1, three fixes in `src/driverisk/inference/`, each with a test:**
-  1. `load_predictor()` crashes when the file it finds in `models/` is damaged or belongs to another model (for example a B2/B3 checkpoint). When it found the file by itself, log a warning and use the stub. When the user passed `--checkpoint`, stop with a clear error.
-  2. A trained model needs the normalization values from its training. Save `NormStats` inside the checkpoint, load and use them automatically, and warn when they are missing. The stub must keep getting values that are not normalized.
-  3. Set an alert's `degraded` to true when the camera or motion data is missing in any part of the window, not only in all of it (`docs/05_api_contract.md` section 3.4).
-- **Part 2, live dashboard (task P3-D2):** connect `ReplayEngine.replay_async` to the WebSocket `/v1/trips/{trip_id}/stream`, so that `POST /v1/replay` plays the requested processed trip at the requested speed, and let the user start such a replay from `dashboard/index.html`.
+**Gautam — Replay engine fixes.** Branch `fix/d-replay-engine-fixes` — ✅ **done, merged 2026-12-29**
+- **Delivered:** a damaged or wrong checkpoint found in `models/` now logs a warning and the stub is used, while a bad `--checkpoint` stops with a clear error; `save_checkpoint()` stores the training `NormStats` with the model and they are applied automatically; an alert's `degraded` is true when either sensor is missing in any part of the window.
+
+**Gautam — Live dashboard (assigned 2026-12-27).** Branch `feat/d-live-dashboard`
+- **Small leftover fix:** a few damaged files still crash `load_predictor()` (for example a file containing only `junk`). Catch every `Exception` while reading the file and building the model, raise `CheckpointLoadError`, and add a test.
+- **Task (P3-D2):** connect `ReplayEngine.replay_async` to the WebSocket `/v1/trips/{trip_id}/stream`, so that `POST /v1/replay` plays the requested processed trip at the requested speed, and let the user start such a replay from `dashboard/index.html`.
 - **Rules:** keep the scripted demo as it is, because it must work without any data. Accept only the ids of trips that exist in `data/processed/`, never a file path from the request, and answer an unknown id with a clear 404. If `serving/schemas.py` or an endpoint changes, update `docs/05_api_contract.md` and the OpenAPI snapshot in the same PR.
 - **Done when:** a real processed trip plays live on the dashboard, the page says that the alerts come from the stub, the scripted demo still works, and tests cover the replay stream (on a small fixture trip) and the unknown-id case.
 
