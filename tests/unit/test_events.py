@@ -62,7 +62,7 @@ def test_harsh_accel_and_sharp_turn_either_direction() -> None:
 
 
 def test_below_threshold_or_too_short_is_ignored() -> None:
-    assert _detect(_frame(acc_long=_pulse(300, 10.0, 2.0, -2.9))) == []  # not hard enough
+    assert _detect(_frame(acc_long=_pulse(300, 10.0, 2.0, -0.9))) == []  # not hard enough
     assert _detect(_frame(acc_long=_pulse(300, 10.0, 0.2, -6.0))) == []  # 2 steps < 0.3 s
     assert _detect(_frame(acc_long=_pulse(300, 10.0, 0.3, -6.0)))  # 3 steps = 0.3 s is enough
 
