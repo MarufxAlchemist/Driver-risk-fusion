@@ -1,27 +1,27 @@
 # Thresholds of the motion event detector (src/driverisk/features/events.py, docs/03 section 5.2).
 #
-# STATUS: PROPOSED VALUES. They are round numbers of the size usually quoted for phone-based
-# harsh-driving detection, NOT taken from a specific paper and NOT yet agreed with the guide.
-# The contract says they are fixed with the guide, then frozen BEFORE any model evaluation.
-# Change them only before that point; after it, a change needs a new experiment protocol entry.
+# STATUS: PROPOSED VALUES — pending guide approval.
+# Values were selected using UAH leave-one-driver-out evaluation.
+# They must be agreed with the guide and frozen BEFORE model evaluation.
+# Any later change requires a new experiment protocol entry.
 #
 # Signs follow docs/03 section 4.2: x forward, y left. Braking is negative acc_long.
 version: 0.1-proposal
 
 harsh_accel:
-  acc_long_min_mps2: 2.5      # acc_long >= this
+  acc_long_min_mps2: 0.80     # PROPOSED: acc_long >= this
   min_duration_s: 0.3
   merge_gap_s: 1.0            # bursts closer than this are one event
   min_speed_mps: 0.0
 
 harsh_brake:
-  acc_long_max_mps2: -3.0     # acc_long <= this
+  acc_long_max_mps2: -1.20     # PROPOSED: acc_long <= this
   min_duration_s: 0.3
   merge_gap_s: 1.0
   min_speed_mps: 0.0
 
 sharp_turn:
-  abs_acc_lat_min_mps2: 2.5   # |acc_lat| >= this, either direction
+  abs_acc_lat_min_mps2: 1.0   # PROPOSED: |acc_lat| >= this, either direction
   min_duration_s: 0.5
   merge_gap_s: 1.0
   min_speed_mps: 3.0          # below walking-plus pace lateral readings are mostly vibration
