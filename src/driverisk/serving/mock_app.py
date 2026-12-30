@@ -8,6 +8,7 @@ headers in browsers, so `/stream` takes `?token=` instead (docs/05 section 1, ap
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import secrets
 from collections import Counter
@@ -40,6 +41,7 @@ DEFAULT_API_KEY = "dev-token"  # demo only; production auth is Future Scope
 MODEL_VERSION = "mock-0"
 WINDOWS_REQUIRED = 600  # 10 min of 1 s windows; mock value, tuned in P4 (assumption A8)
 DEMO_DRIVER_ID = "drv_demo"
+log = logging.getLogger(__name__)
 
 _ERR = {"model": M.ErrorEnvelope}
 ERROR_RESPONSES: dict[int | str, dict] = {
@@ -302,10 +304,8 @@ def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastA
         record = state.replays.get(trip.trip_id)
         if record is None:
             return example_summary(trip.trip_id)
-        driver = state.drivers.get(trip.driver_id)
-        personalized = driver.calibration.personalized if driver is not None else False
         return _replay_summary(
-            trip.trip_id, record, state.alerts.get(trip.trip_id, []), personalized
+            trip.trip_id, record, state.alerts.get(trip.trip_id, []), personalized=False
         )
 
     @app.get("/v1/trips/{trip_id}/alerts", response_model=list[M.Alert], tags=["trips"], **api)
@@ -360,29 +360,39 @@ def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastA
             record = state.replays.get(trip_id)
             if record is not None:
                 if not record.trip_path.is_file():
+                    log.error("Replay trip file missing for %s: %s", trip_id, record.trip_path)
                     await ws.close(code=status.WS_1011_INTERNAL_ERROR)
                     return
-                driver = state.drivers.get(trip.driver_id)
-                calibration = driver.calibration.status if driver is not None else "calibrating"
-                personalized = driver.calibration.personalized if driver is not None else False
-                record.statuses.clear()
-                state.alerts[trip_id] = []
+                conn_statuses: list[M.StatusMessage] = []
+                conn_alerts: list[M.Alert] = []
                 engine = ReplayEngine(
                     predictor=state.predictor(),
                     config=ReplayConfig(
                         speed=record.speed,
                         driver_id=trip.driver_id,
                         trip_id=trip_id,
-                        calibration_status=calibration,
-                        personalized=personalized,
+                        calibration_status="calibrating",
+                        personalized=False,
                     ),
                 )
-                async for message in engine.replay_async(record.trip_path):
-                    if isinstance(message, M.StatusMessage):
-                        record.statuses.append(message)
-                    elif isinstance(message, M.AlertMessage):
-                        state.alerts[trip_id].append(message.alert)
-                    await ws.send_text(message.model_dump_json())
+                try:
+                    async for message in engine.replay_async(record.trip_path):
+                        if isinstance(message, M.StatusMessage):
+                            conn_statuses.append(message)
+                        elif isinstance(message, M.AlertMessage):
+                            conn_alerts.append(message.alert)
+                        await ws.send_text(message.model_dump_json())
+                except WebSocketDisconnect:
+                    raise
+                except Exception:
+                    log.exception("Replay stream failed for %s (%s)", trip_id, record.trip_path)
+                    await ws.close(code=status.WS_1011_INTERNAL_ERROR)
+                    return
+                finally:
+                    if conn_statuses:
+                        record.statuses = conn_statuses
+                    if conn_alerts:
+                        state.alerts[trip_id] = conn_alerts
             else:
                 for message in scripted_messages(trip_id, trip.driver_id):
                     await ws.send_text(message.model_dump_json())

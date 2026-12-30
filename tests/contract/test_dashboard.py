@@ -149,6 +149,14 @@ def test_page_discloses_stub_alerts(page: str) -> None:
     assert "stub predictor" in page.lower()
 
 
+def test_replay_speed_input_allows_default_value(page: str) -> None:
+    found = re.search(r'<input[^>]*id="replay-speed"[^>]*>', page)
+    assert found, "missing #replay-speed input"
+    tag = found.group(0)
+    assert 'step="any"' in tag
+    assert 'value="10"' in tag
+
+
 def test_shows_alert_and_summary_fields(script: str) -> None:
     # Fields of Alert, Reason, Evidence and TripSummary the P1-D3 view must show.
     for name in (
