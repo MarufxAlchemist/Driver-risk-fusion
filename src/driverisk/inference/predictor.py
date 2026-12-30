@@ -9,7 +9,6 @@ dashboard integration never block on model artifacts (checkpoints live in git-ig
 from __future__ import annotations
 
 import logging
-import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -247,18 +246,19 @@ class CheckpointPredictor:
         self.device = torch.device(device)
         try:
             payload = torch.load(path, map_location=self.device, weights_only=True)
-        except (OSError, RuntimeError, ValueError, EOFError, pickle.UnpicklingError) as exc:
+        except Exception as exc:
             raise CheckpointLoadError(f"Could not read checkpoint {path}: {exc}") from exc
 
         try:
             state_dict, model_cfg, ckpt_version, raw_norm = _extract_checkpoint_parts(payload)
             self.model = CrossAttentionFusion(**model_cfg)
-        except (TypeError, ValueError, KeyError) as exc:
+        except Exception as exc:
             raise CheckpointLoadError(f"Invalid checkpoint structure in {path}: {exc}") from exc
 
         try:
             self.model.load_state_dict(state_dict)
-        except RuntimeError as exc:
+            self.model.to(self.device)
+        except Exception as exc:
             raise CheckpointLoadError(
                 f"Checkpoint {path} is incompatible with CrossAttentionFusion: {exc}"
             ) from exc
@@ -266,7 +266,7 @@ class CheckpointPredictor:
         if raw_norm is not None:
             try:
                 self.norm_stats: NormStats | None = NormStats.from_dict(raw_norm)
-            except (TypeError, ValueError, KeyError) as exc:
+            except Exception as exc:
                 raise CheckpointLoadError(
                     f"Invalid norm_stats in checkpoint {path}: {exc}"
                 ) from exc
@@ -277,7 +277,6 @@ class CheckpointPredictor:
             )
             self.norm_stats = None
 
-        self.model.to(self.device)
         self.model.eval()
         self.model_version = model_version or ckpt_version or path.stem
 

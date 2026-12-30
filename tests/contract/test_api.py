@@ -149,14 +149,153 @@ def test_alert_report_and_list(client: TestClient, trip_id: str) -> None:
     assert [a["alert_id"] for a in listed] == ["alt_0001"]
 
 
-def test_replay(client: TestClient) -> None:
+def test_replay_unknown_trip_and_paths_are_404(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DRIVERISK_DATA_DIR", str(tmp_path))
+    for bad_id in (
+        "own_d03_20261120_02",
+        "../own_d01_20261227_01",
+        "data/processed/own/own_d01_20261227_01.parquet",
+    ):
+        resp = client.post(
+            "/v1/replay",
+            json={"trip_id": bad_id, "driver_id": "drv_demo"},
+            headers=H,
+        )
+        _err(resp, 404, "TRIP_NOT_FOUND")
+
+
+def test_replay_streams_processed_trip(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    from driverisk.data.stubs import make_stub_trip, write_trip
+    from driverisk.utils.config import load_config
+
+    processed_own = tmp_path / "processed" / "own"
+    processed_own.mkdir(parents=True)
+    stub_cfg = load_config("stub")
+    stub_cfg = {**stub_cfg, "duration_s": [12, 12], "segment_s": [6, 6]}
+    trip = make_stub_trip(np.random.default_rng(0), "own", "d01", 1, stub_cfg)
+    write_trip(trip, processed_own)
+    raw_trip_id = trip.manifest_row["trip_id"]
+    monkeypatch.setenv("DRIVERISK_DATA_DIR", str(tmp_path))
+
     resp = client.post(
         "/v1/replay",
-        json={"trip_id": "own_d03_20261120_02", "driver_id": "drv_demo"},
+        json={"trip_id": raw_trip_id, "driver_id": "drv_demo", "speed": 100.0},
         headers=H,
     )
-    assert resp.status_code == 201
-    assert resp.json()["stream_url"].endswith("/stream")
+    assert resp.status_code == 201, resp.text
+    replay_trip_id = resp.json()["trip_id"]
+    assert resp.json()["stream_url"] == f"/v1/trips/{replay_trip_id}/stream"
+
+    adapter = TypeAdapter(M.WsMessage)
+    with client.websocket_connect(f"/v1/trips/{replay_trip_id}/stream?token={KEY}") as ws:
+        received = []
+        while True:
+            try:
+                received.append(adapter.validate_json(ws.receive_text()))
+            except Exception:
+                break
+
+    assert any(m.type == "status" for m in received)
+    assert received[-1] == M.TripEndedMessage(trip_id=replay_trip_id)
+    assert client.get(f"/v1/trips/{replay_trip_id}", headers=H).json()["ended_at"] is not None
+
+    statuses = [m for m in received if isinstance(m, M.StatusMessage)]
+    assert all(s.calibration == "calibrating" for s in statuses)
+    stream_alerts = [m.alert for m in received if isinstance(m, M.AlertMessage)]
+    assert all(a.personalized is False for a in stream_alerts)
+
+    summary = M.TripSummary.model_validate(
+        client.get(f"/v1/trips/{replay_trip_id}/summary", headers=H).json()
+    )
+    assert summary.trip_id == replay_trip_id
+    assert summary.duration_s > 0
+    assert summary.route is None
+    assert summary.baseline_comparison.personalized is False
+    alerts = client.get(f"/v1/trips/{replay_trip_id}/alerts", headers=H).json()
+    assert len(alerts) == len(stream_alerts)
+
+
+def test_replay_two_connections_do_not_duplicate_alerts(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    from driverisk.data.stubs import make_stub_trip, write_trip
+    from driverisk.utils.config import load_config
+
+    processed_own = tmp_path / "processed" / "own"
+    processed_own.mkdir(parents=True)
+    stub_cfg = load_config("stub")
+    stub_cfg = {**stub_cfg, "duration_s": [12, 12], "segment_s": [6, 6]}
+    trip = make_stub_trip(np.random.default_rng(0), "own", "d01", 1, stub_cfg)
+    write_trip(trip, processed_own)
+    raw_trip_id = trip.manifest_row["trip_id"]
+    monkeypatch.setenv("DRIVERISK_DATA_DIR", str(tmp_path))
+
+    resp = client.post(
+        "/v1/replay",
+        json={"trip_id": raw_trip_id, "driver_id": "drv_demo", "speed": 100.0},
+        headers=H,
+    )
+    replay_trip_id = resp.json()["trip_id"]
+    adapter = TypeAdapter(M.WsMessage)
+    url = f"/v1/trips/{replay_trip_id}/stream?token={KEY}"
+
+    def _drain(ws) -> list[M.Alert]:
+        out: list[M.Alert] = []
+        while True:
+            try:
+                msg = adapter.validate_json(ws.receive_text())
+                if isinstance(msg, M.AlertMessage):
+                    out.append(msg.alert)
+            except Exception:
+                break
+        return out
+
+    with client.websocket_connect(url) as ws1, client.websocket_connect(url) as ws2:
+        alerts1 = _drain(ws1)
+        alerts2 = _drain(ws2)
+
+    assert len(alerts1) > 0
+    assert len(alerts1) == len(alerts2)
+    stored = client.get(f"/v1/trips/{replay_trip_id}/alerts", headers=H).json()
+    assert len(stored) == len(alerts1)
+
+
+def test_replay_corrupt_trip_closes_with_1011(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    import logging
+
+    from starlette.websockets import WebSocketDisconnect
+
+    processed_own = tmp_path / "processed" / "own"
+    processed_own.mkdir(parents=True)
+    bad_file = processed_own / "own_d01_20261227_01.parquet"
+    bad_file.write_bytes(b"not a valid parquet file")
+    monkeypatch.setenv("DRIVERISK_DATA_DIR", str(tmp_path))
+
+    resp = client.post(
+        "/v1/replay",
+        json={"trip_id": "own_d01_20261227_01", "driver_id": "drv_demo", "speed": 100.0},
+        headers=H,
+    )
+    assert resp.status_code == 201, resp.text
+    replay_trip_id = resp.json()["trip_id"]
+
+    with caplog.at_level(logging.ERROR):
+        with client.websocket_connect(f"/v1/trips/{replay_trip_id}/stream?token={KEY}") as ws:
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws.receive_text()
+
+    assert exc_info.value.code == 1011
+    assert "Replay stream failed" in caplog.text
 
 
 def test_alert_field_rules() -> None:

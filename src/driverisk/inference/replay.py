@@ -23,6 +23,7 @@ from driverisk.data import schema as S
 from driverisk.data.normalize import NormStats
 from driverisk.inference.predictor import Prediction, WindowInput, WindowPredictor, load_predictor
 from driverisk.serving import schemas as M
+from driverisk.utils.paths import data_dir
 
 # ADR-0007 part 2: a class prediction is a state alert (`kind="detected"`, `horizon_s=0`).
 _CLASS_TO_ALERT: dict[int, M.AlertType] = {
@@ -78,6 +79,25 @@ class ReplayResult:
     duration_s: float
     mean_risk: float
     max_risk: float
+
+
+def find_processed_trip(trip_id: str, *, base_data_dir: str | Path | None = None) -> Path | None:
+    """Resolve a processed trip ID to its parquet under `<data_dir>/processed/<dataset>/`.
+
+    Only valid contract trip IDs (`schema.TRIP_ID_RE`) are accepted; paths and traversal
+    attempts always return `None`.
+    """
+    if not S.TRIP_ID_RE.fullmatch(trip_id):
+        return None
+    root = Path(base_data_dir) if base_data_dir is not None else data_dir()
+    processed_root = root / "processed"
+    filename = S.trip_files(trip_id)["parquet"]
+    for dataset in S.DATASETS:
+        dataset_dir = (processed_root / dataset).resolve()
+        candidate = (dataset_dir / filename).resolve()
+        if candidate.parent == dataset_dir and candidate.is_file():
+            return candidate
+    return None
 
 
 def load_trip_frame(parquet_path: str | Path) -> pd.DataFrame:

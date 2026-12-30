@@ -86,7 +86,7 @@
 <body>
 <main>
   <h1>Driver Risk Monitor</h1>
-  <p class="sub">Dashboard (P1-D3). Shows the mock server's scripted sequence; nothing here comes from a real model.</p>
+  <p class="sub">Dashboard (P3-D2). Plays the scripted demo or replays a processed trip from <code>data/processed/</code>. Alerts currently come from the stub predictor (or scripted demo), not a trained model.</p>
 
   <section class="card" aria-labelledby="conn-h">
     <h2 id="conn-h">Connection</h2>
@@ -106,6 +106,19 @@
         <button id="start" type="button">Start demo trip</button>
         <button id="refresh" type="button" class="secondary">Refresh</button>
       </div>
+      <form id="replay-form" autocomplete="off" style="margin-top: 12px;">
+        <h3>Replay processed trip</h3>
+        <div class="row" style="margin-top: 6px;">
+          <label for="replay-trip-id">Trip ID</label>
+          <input id="replay-trip-id" name="trip_id" type="text" spellcheck="false" placeholder="e.g. uah_d01_20151110_01">
+        </div>
+        <div class="row" style="margin-top: 6px;">
+          <label for="replay-speed">Speed (x)</label>
+          <input id="replay-speed" name="speed" type="number" min="0.1" step="any" value="10">
+          <button id="replay-start" type="submit" class="secondary">Replay trip</button>
+        </div>
+        <p class="muted">Streams alerts from the stub predictor unless a checkpoint is placed in <code>models/</code>.</p>
+      </form>
       <ul id="trips" aria-label="Trip list"></ul>
       <p id="trips-empty" class="muted">No trips loaded yet.</p>
     </section>
@@ -114,6 +127,7 @@
       <section class="card" aria-labelledby="trip-title">
         <h2 id="trip-title" tabindex="-1">Trip</h2>
         <p id="trip-meta" class="muted"></p>
+        <p id="replay-note" class="muted" hidden></p>
         <p id="conn" class="muted" role="status"></p>
         <div class="row">
           <button id="reconnect" type="button" class="secondary" hidden>Reconnect live stream</button>
@@ -297,6 +311,36 @@
     }
   }
 
+  async function startReplayTrip() {
+    var tripId = $("replay-trip-id").value.trim();
+    var speed = parseFloat($("replay-speed").value);
+    if (!tripId) {
+      setState("Enter a processed trip id to replay (for example uah_d01_20151110_01).");
+      return;
+    }
+    if (!isNum(speed) || speed <= 0) {
+      setState("Replay speed must be a positive number.");
+      return;
+    }
+    $("replay-start").disabled = true;
+    try {
+      var started = await api("/v1/replay", {
+        method: "POST",
+        body: { trip_id: tripId, driver_id: DEMO_DRIVER, speed: speed }
+      });
+      await refreshTrips();
+      var info = trips.filter(function (t) { return t.trip_id === started.trip_id; })[0];
+      openTrip(info || {
+        trip_id: started.trip_id, driver_id: DEMO_DRIVER, ended_at: null,
+        device: { type: "replay", model: tripId, mount: "none" }
+      });
+    } catch (e) {
+      setState("Could not start replay: " + e.message);
+    } finally {
+      $("replay-start").disabled = false;
+    }
+  }
+
   // ---- per-trip view ----------------------------------------------------------------------
   var cur = null;   // state of the open trip view
   var gen = 0;      // bumps on every trip switch so late messages from an old socket are dropped
@@ -322,6 +366,12 @@
     if (trip.started_at) { meta.push("started " + when(trip.started_at)); }
     meta.push(trip.ended_at ? "ended " + when(trip.ended_at) : "open");
     $("trip-meta").textContent = meta.join(" | ");
+    var isReplay = trip.device && trip.device.type === "replay";
+    $("replay-note").hidden = !isReplay;
+    $("replay-note").textContent = isReplay
+      ? "Replay of " + str(trip.device.model, "processed trip") +
+        ". Alerts come from the stub predictor (unless a trained checkpoint is in models/), not a production model."
+      : "";
     resetLive();
     renderAlerts();
     renderBanner();
@@ -715,6 +765,11 @@
     refreshTrips();
   });
   $("start").addEventListener("click", function () { saveKey(apiKey()); startDemoTrip(); });
+  $("replay-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    saveKey(apiKey());
+    startReplayTrip();
+  });
   $("refresh").addEventListener("click", refreshTrips);
   $("reconnect").addEventListener("click", function () {
     if (!cur) { return; }
