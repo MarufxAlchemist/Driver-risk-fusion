@@ -1,0 +1,15 @@
+# Personal driver baseline configuration
+version: 1
+
+baseline:
+  # Prior strength for shrinking driver statistics toward global statistics.
+  n0: 20
+
+  # Minimum spread to avoid division by zero.
+  min_std: 0.000001
+
+  # Slow online adaptation after calibration.
+  update_rate: 0.01
+
+  # Do not adapt the baseline while an alert is active.
+  freeze_during_alert: true
