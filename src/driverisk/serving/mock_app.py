@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, WebSocket, WebSocketDisconnect, status
@@ -20,6 +23,14 @@ from fastapi.security import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
 
 from driverisk.data import schema as S
+from driverisk.inference import (
+    ReplayConfig,
+    ReplayEngine,
+    WindowPredictor,
+    compute_risky_segments,
+    find_processed_trip,
+    load_predictor,
+)
 from driverisk.serving import schemas as M
 from driverisk.serving.scripted import example_alert, example_summary, scripted_messages
 from driverisk.utils.paths import repo_root
@@ -63,6 +74,45 @@ def _calibration(collected: int) -> M.Calibration:
     )
 
 
+@dataclass
+class _ReplayRecord:
+    trip_path: Path
+    speed: float
+    statuses: list[M.StatusMessage] = field(default_factory=list)
+
+
+def _replay_summary(
+    trip_id: str,
+    record: _ReplayRecord,
+    alerts: list[M.Alert],
+    personalized: bool,
+) -> M.TripSummary:
+    n = len(record.statuses)
+    risks = [s.risk_score for s in record.statuses]
+    duration_s = float(record.statuses[-1].t) if n else 0.0
+    counts: Counter[M.AlertType] = Counter(a.type for a in alerts)
+    cam_missing = sum(1 for s in record.statuses if "camera" not in s.modalities_used)
+    mot_missing = sum(1 for s in record.statuses if "motion" not in s.modalities_used)
+    return M.TripSummary(
+        trip_id=trip_id,
+        duration_s=duration_s,
+        mean_risk=(sum(risks) / n) if n else 0.0,
+        max_risk=max(risks) if risks else 0.0,
+        alerts_by_type=dict(counts),
+        risky_segments=compute_risky_segments(record.statuses, alerts),
+        degraded_fraction={
+            "camera": (cam_missing / n) if n else 0.0,
+            "motion": (mot_missing / n) if n else 0.0,
+        },
+        route=None,
+        baseline_comparison=M.BaselineComparison(
+            personalized=personalized,
+            alerts_if_global=len(alerts),
+            alerts_personalized=len(alerts),
+        ),
+    )
+
+
 class _State:
     """In-memory store, one per app instance so tests stay independent."""
 
@@ -75,7 +125,14 @@ class _State:
         }
         self.trips: dict[str, M.TripInfo] = {}
         self.alerts: dict[str, list[M.Alert]] = {}
+        self.replays: dict[str, _ReplayRecord] = {}
+        self._predictor: WindowPredictor | None = None
         self.stream_delay_s = 1.0  # pause between scripted WebSocket messages
+
+    def predictor(self) -> WindowPredictor:
+        if self._predictor is None:
+            self._predictor = load_predictor()
+        return self._predictor
 
 
 def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastAPI:
@@ -241,25 +298,44 @@ def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastA
         state.alerts[trip_id].append(body.alert)
         return body.alert
 
+    def summary_for(trip: M.TripInfo) -> M.TripSummary:
+        record = state.replays.get(trip.trip_id)
+        if record is None:
+            return example_summary(trip.trip_id)
+        driver = state.drivers.get(trip.driver_id)
+        personalized = driver.calibration.personalized if driver is not None else False
+        return _replay_summary(
+            trip.trip_id, record, state.alerts.get(trip.trip_id, []), personalized
+        )
+
     @app.get("/v1/trips/{trip_id}/alerts", response_model=list[M.Alert], tags=["trips"], **api)
     def list_alerts(trip_id: str) -> list[M.Alert]:
         trip = trip_or_404(trip_id)
+        if trip_id in state.replays:
+            return state.alerts.get(trip_id, [])
         return state.alerts.get(trip_id) or [example_alert(trip_id, trip.driver_id)]
 
     @app.post("/v1/trips/{trip_id}/end", response_model=M.TripSummary, tags=["trips"], **api)
     def end_trip(trip_id: str) -> M.TripSummary:
         trip = open_trip_or_error(trip_id)
-        state.trips[trip_id] = trip.model_copy(update={"ended_at": _now()})
-        return example_summary(trip_id)
+        ended = trip.model_copy(update={"ended_at": _now()})
+        state.trips[trip_id] = ended
+        return summary_for(ended)
 
     @app.get("/v1/trips/{trip_id}/summary", response_model=M.TripSummary, tags=["trips"], **api)
     def get_summary(trip_id: str) -> M.TripSummary:
-        trip_or_404(trip_id)
-        return example_summary(trip_id)
+        return summary_for(trip_or_404(trip_id))
 
     @app.post("/v1/replay", response_model=M.ReplayResponse, status_code=201, tags=["dev"], **api)
     def replay(req: M.ReplayRequest) -> M.ReplayResponse:
         driver_or_404(req.driver_id)
+        trip_path = find_processed_trip(req.trip_id)
+        if trip_path is None:
+            raise ApiError(
+                404,
+                "TRIP_NOT_FOUND",
+                f"Processed trip {req.trip_id} was not found in data/processed/",
+            )
         started = start_trip(
             M.TripStartRequest(
                 driver_id=req.driver_id,
@@ -268,6 +344,7 @@ def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastA
                 sensors=M.Sensors(camera=True, imu=True, gps=True),
             )
         )
+        state.replays[started.trip_id] = _ReplayRecord(trip_path=trip_path, speed=req.speed)
         return M.ReplayResponse(trip_id=started.trip_id, stream_url=started.stream_url)
 
     # --- WebSocket -------------------------------------------------------------------------
@@ -280,10 +357,37 @@ def create_app(api_key: str | None = None, stream_delay_s: float = 1.0) -> FastA
         await ws.accept()
         trip = state.trips[trip_id]
         try:
-            for message in scripted_messages(trip_id, trip.driver_id):
-                await ws.send_text(message.model_dump_json())
-                await asyncio.sleep(state.stream_delay_s)
-            if state.trips[trip_id].ended_at is None:  # the scripted stream ends with trip_ended
+            record = state.replays.get(trip_id)
+            if record is not None:
+                if not record.trip_path.is_file():
+                    await ws.close(code=status.WS_1011_INTERNAL_ERROR)
+                    return
+                driver = state.drivers.get(trip.driver_id)
+                calibration = driver.calibration.status if driver is not None else "calibrating"
+                personalized = driver.calibration.personalized if driver is not None else False
+                record.statuses.clear()
+                state.alerts[trip_id] = []
+                engine = ReplayEngine(
+                    predictor=state.predictor(),
+                    config=ReplayConfig(
+                        speed=record.speed,
+                        driver_id=trip.driver_id,
+                        trip_id=trip_id,
+                        calibration_status=calibration,
+                        personalized=personalized,
+                    ),
+                )
+                async for message in engine.replay_async(record.trip_path):
+                    if isinstance(message, M.StatusMessage):
+                        record.statuses.append(message)
+                    elif isinstance(message, M.AlertMessage):
+                        state.alerts[trip_id].append(message.alert)
+                    await ws.send_text(message.model_dump_json())
+            else:
+                for message in scripted_messages(trip_id, trip.driver_id):
+                    await ws.send_text(message.model_dump_json())
+                    await asyncio.sleep(state.stream_delay_s)
+            if state.trips[trip_id].ended_at is None:  # streams end with trip_ended
                 state.trips[trip_id] = state.trips[trip_id].model_copy(update={"ended_at": _now()})
             await ws.close()
         except WebSocketDisconnect:

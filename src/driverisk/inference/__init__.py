@@ -16,6 +16,7 @@ from driverisk.inference.replay import (
     ReplayResult,
     build_alert,
     compute_risky_segments,
+    find_processed_trip,
     iter_windows,
     load_trip_frame,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "WindowPredictor",
     "build_alert",
     "compute_risky_segments",
+    "find_processed_trip",
     "iter_windows",
     "load_predictor",
     "load_trip_frame",

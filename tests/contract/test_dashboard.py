@@ -27,8 +27,9 @@ REQUIRED_IDS = (
     "key-form", "key", "save-key", "state",
     # trip list
     "start", "refresh", "trips", "trips-empty",
+    "replay-form", "replay-trip-id", "replay-speed", "replay-start",
     # per-trip view
-    "trip-view", "trip-title", "trip-meta", "conn", "reconnect", "banner",
+    "trip-view", "trip-title", "trip-meta", "replay-note", "conn", "reconnect", "banner",
     "gauge", "risk-value", "t", "calib", "mods", "stale",
     # alert feed and summary
     "alerts", "alerts-empty", "summary", "load-summary",
@@ -139,8 +140,13 @@ def test_severities_match_schema(script: str) -> None:
 
 def test_calls_trip_list_alerts_and_summary_endpoints(script: str) -> None:
     assert 'api("/v1/trips")' in script
+    assert 'api("/v1/replay"' in script
     assert '"/alerts"' in script
     assert '"/summary"' in script
+
+
+def test_page_discloses_stub_alerts(page: str) -> None:
+    assert "stub predictor" in page.lower()
 
 
 def test_shows_alert_and_summary_fields(script: str) -> None:

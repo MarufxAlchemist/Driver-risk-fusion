@@ -7,6 +7,8 @@ import logging
 import math
 import subprocess
 import sys
+import types
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from driverisk.inference import (
     StubPredictor,
     WindowInput,
     compute_risky_segments,
+    find_processed_trip,
     iter_windows,
     load_predictor,
     load_trip_frame,
@@ -520,3 +523,45 @@ def test_alert_degraded_on_partial_window_dropout() -> None:
     assert len(partial_mot) == 1
     assert partial_mot[0].modalities_used == ["camera", "motion"]
     assert partial_mot[0].degraded is True
+
+
+def test_find_processed_trip_valid_and_rejects_paths(tmp_path: Path) -> None:
+    trip_dir = tmp_path / "processed" / "own"
+    trip_dir.mkdir(parents=True)
+    parquet_path = _write_fixture_parquet(trip_dir, "own_d01_20261227_01.parquet")
+
+    assert (
+        find_processed_trip("own_d01_20261227_01", base_data_dir=tmp_path) == parquet_path.resolve()
+    )
+    assert find_processed_trip("own_d99_20261227_01", base_data_dir=tmp_path) is None
+    assert find_processed_trip("../own_d01_20261227_01", base_data_dir=tmp_path) is None
+    assert find_processed_trip(str(parquet_path), base_data_dir=tmp_path) is None
+    assert find_processed_trip("own_d01_20261227_01.parquet", base_data_dir=tmp_path) is None
+
+
+def test_checkpoint_predictor_wraps_any_load_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    junk = model_dir / "junk.pt"
+    junk.write_text("junk", encoding="utf-8")
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.device = lambda d: d  # type: ignore[attr-defined]
+
+    def _raise_bad_zip(*args, **kwargs):
+        raise zipfile.BadZipFile("File is not a zip file")
+
+    fake_torch.load = _raise_bad_zip  # type: ignore[attr-defined]
+    fake_fusion = types.ModuleType("driverisk.models.fusion")
+    fake_fusion.CrossAttentionFusion = object  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "driverisk.models.fusion", fake_fusion)
+
+    with pytest.raises(CheckpointLoadError, match="Could not read checkpoint"):
+        CheckpointPredictor(junk)
+
+    with caplog.at_level(logging.WARNING):
+        assert isinstance(load_predictor(default_model_dir=model_dir), StubPredictor)
+    assert "junk.pt" in caplog.text
