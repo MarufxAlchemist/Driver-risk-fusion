@@ -1,4 +1,4 @@
-﻿"""Evaluate B3 camera-only LSTM robustness to low-light and random occlusion on DMD.
+"""Evaluate B3 camera-only LSTM robustness to low-light and random occlusion on DMD.
 
 Usage:
   python scripts/evaluate_b3_camera_robustness.py
